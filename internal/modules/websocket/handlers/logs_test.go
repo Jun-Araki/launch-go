@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	wsclient "github.com/fasthttp/websocket"
+	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -32,6 +34,28 @@ func TestBuildTailCommandDoesNotWaitForExistingLogs(t *testing.T) {
 	if command != "tail -n 100 -f '/var/log/app.log' 2>&1" {
 		t.Fatalf("unexpected command: %s", command)
 	}
+}
+
+func TestDeploymentLogReplayRequiresAuthentication(t *testing.T) {
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app.Get("/terminal/logs", newTestLogsHandler(nil).Handler())
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- app.Listener(listener) }()
+	t.Cleanup(func() {
+		require.NoError(t, app.ShutdownWithTimeout(2*time.Second))
+		require.NoError(t, <-done)
+	})
+	endpoint := "ws://" + listener.Addr().String() + "/terminal/logs?entity=task&serverId=server-1&entityId=task-1&tail=all"
+	conn, _, err := wsclient.DefaultDialer.Dial(endpoint, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	var response WSMessage
+	require.NoError(t, conn.ReadJSON(&response))
+	require.Equal(t, "error", response.Event)
+	require.Equal(t, map[string]any{"message": "Authentication failed"}, response.Data)
 }
 
 func TestDeploymentInspectorCanFollowFromFirstLine(t *testing.T) {

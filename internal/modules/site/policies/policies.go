@@ -65,6 +65,7 @@ func Register(g *access.Gate) {
 	// Files: editing config files on the server (e.g. .env, Caddyfile).
 	// Listing and reading are GET routes — no guard needed.
 	g.Define("site.file.update", editor)
+	g.Define("site.log.clear", admin)
 
 	// Features: enabling/disabling Laravel features (Octane, Horizon, Queue,
 	// Scheduler, Reverb, Inertia) triggers server-side provisioning tasks.

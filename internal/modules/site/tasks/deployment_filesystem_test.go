@@ -332,3 +332,65 @@ func runReleaseScript(t *testing.T, root, script string) error {
 	require.NoError(t, ctx.Err(), "script exceeded timeout")
 	return err
 }
+
+func TestDeploymentLogPlanFollowsConfiguredPhases(t *testing.T) {
+	registerReleaseTemplates(t)
+	_, site := releaseFixture(t)
+	hook := "printf 'custom hook output\\n'"
+	site.HookBeforeUpdatingRepository, site.HookAfterUpdatingRepository = &hook, &hook
+	site.HookBeforeMakingCurrent, site.HookAfterMakingCurrent = &hook, &hook
+	opts := DeployOptions{Site: site, RepositoryURL: "https://example.com/shop.git", ReleaseTimestamp: candidateRelease}
+	for _, zero := range []bool{false, true} {
+		for _, installed := range []bool{false, true} {
+			site.InstalledAt = nil
+			if installed {
+				now := time.Now()
+				site.InstalledAt = &now
+			}
+			build := buildStandardScript
+			if zero {
+				build = buildZeroDowntimeScript
+			}
+			script := build(opts)
+			steps := []string{"prepare_release"}
+			if installed || zero {
+				steps = append(steps, "before_update_hook")
+			}
+			steps = append(steps, "update_repository", "after_update_hook")
+			if !installed {
+				steps = append(steps, "install_application")
+			}
+			if zero {
+				steps = append(steps, "configure_release", "before_activate_hook", "activate_release")
+			}
+			steps = append(steps, "reload_runtime")
+			if zero {
+				steps = append(steps, "after_activate_hook", "prune_releases")
+			}
+			require.Contains(t, script, "::LAUNCH::deploy_plan::"+strings.Join(steps, ",")+"'")
+			remainder := script
+			for _, step := range append(steps, "done") {
+				_, next, ok := strings.Cut(remainder, "::LAUNCH::deploy_step::"+step+"::")
+				require.True(t, ok, "step missing or out of order: %s", step)
+				remainder = next
+			}
+		}
+	}
+}
+
+func TestDeploymentLogStopsAtFailingHook(t *testing.T) {
+	var script deploymentScript
+	script.startStep("prepare_release")
+	script.WriteString("set -eu\nDEPLOY_VALUE=prepared\n")
+	script.startStep("before_activate_hook")
+	script.WriteString("echo \"$DEPLOY_VALUE\"\nexit 23\n")
+	script.startStep("activate_release")
+	out, err := exec.Command("bash", "-c", script.finish()).CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 23, exit.ExitCode())
+	require.Contains(t, string(out), "::LAUNCH::deploy_plan::prepare_release,before_activate_hook,activate_release")
+	require.Regexp(t, `::LAUNCH::deploy_step::before_activate_hook::[0-9]+\nprepared`, string(out))
+	require.NotContains(t, string(out), "::LAUNCH::deploy_step::activate_release")
+	require.NotContains(t, string(out), "::LAUNCH::deploy_step::done")
+}

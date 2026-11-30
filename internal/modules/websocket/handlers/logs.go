@@ -106,7 +106,7 @@ func (h *LogsHandler) Handler() fiber.Handler {
 		entityID := c.Query("entityId")
 		software := c.Query("software")
 		route := c.Query("route") // encrypted file route for site logs
-		tail := fiberutil.ParseTailValue(c.Query("tail", "100"))
+		tail := requestedLogTail(entity, c.Query("tail", "100"))
 		search := c.Query("search")
 		logType := c.Query("type", "output")
 
@@ -304,17 +304,28 @@ func (h *LogsHandler) streamTaskOutput(c logStreamSocket, taskID, serverID strin
 	h.streamTaskLogs(c, task.Server, logFilePath, tail)
 }
 
+func requestedLogTail(entity, value string) int {
+	if entity == "task" && value == "all" {
+		return 0
+	}
+	return fiberutil.ParseTailValue(value)
+}
+
 func buildTailCommand(logFilePath string, tail int, waitForFile bool) string {
 	quotedPath := shellQuote(logFilePath)
 	if !waitForFile {
 		return fmt.Sprintf("tail -n %d -f %s 2>&1", tail, quotedPath)
 	}
 
+	count := fmt.Sprint(tail)
+	if tail == 0 {
+		count = "+1" // Deployment inspectors need every step, including the first.
+	}
 	return fmt.Sprintf(
-		`attempt=0; while [ "$attempt" -lt 60 ] && [ ! -r %s ]; do attempt=$((attempt + 1)); sleep 0.5; done; if [ ! -r %s ]; then exit 42; fi; tail -n %d -f %s 2>&1`,
+		`attempt=0; while [ "$attempt" -lt 60 ] && [ ! -r %s ]; do attempt=$((attempt + 1)); sleep 0.5; done; if [ ! -r %s ]; then exit 42; fi; tail -n %s -f %s 2>&1`,
 		quotedPath,
 		quotedPath,
-		tail,
+		count,
 		quotedPath,
 	)
 }

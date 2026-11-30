@@ -34,6 +34,14 @@ func TestBuildTailCommandDoesNotWaitForExistingLogs(t *testing.T) {
 	}
 }
 
+func TestDeploymentInspectorCanFollowFromFirstLine(t *testing.T) {
+	require.Equal(t, 100, requestedLogTail("server", "all"))
+	require.Equal(t, 50, requestedLogTail("task", "50"))
+	tail := requestedLogTail("task", "all")
+	require.Equal(t, 0, tail)
+	require.Contains(t, buildTailCommand("/tmp/task.log", tail, true), "tail -n +1 -f '/tmp/task.log'")
+}
+
 func TestBuildTailCommandWaitsForTaskLog(t *testing.T) {
 	path := "/home/ubuntu/.launch/task-it's-safe.log"
 	command := buildTailCommand(path, 250, true)

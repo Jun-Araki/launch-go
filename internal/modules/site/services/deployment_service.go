@@ -423,9 +423,9 @@ func (s *DeploymentService) EnableAutoDeployment(ctx context.Context, siteID, se
 		return ErrSourceControlNotConnected
 	}
 
-	site.AutoDeployment = true
-
-	return s.Repos().Site().Update(ctx, site)
+	return s.Repos().Site().UpdateFields(ctx, site.ID, map[string]any{
+		"auto_deployment": true,
+	})
 }
 
 // DisableAutoDeployment disables auto-deployment for a site

@@ -71,3 +71,26 @@ func TestCheckDaemonStatusSupervisorExitCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckDaemonStartupWaitsForEveryWorkerProcess(t *testing.T) {
+	t.Parallel()
+	binDir := t.TempDir()
+	supervisorctl := filepath.Join(binDir, "supervisorctl")
+	require.NoError(t, os.WriteFile(supervisorctl, []byte(`#!/bin/sh
+echo 'queue-1:queue-1_00 RUNNING pid 123, uptime 0:00:01'
+if [ ! -e "$CHECKED" ]; then
+    touch "$CHECKED"
+    echo 'queue-1:queue-1_01 STARTING'
+    exit 3
+fi
+echo 'queue-1:queue-1_01 RUNNING pid 124, uptime 0:00:01'
+`), 0o755))
+	cmd := exec.Command("bash", "-c", CheckDaemonStartup("queue-1", 2).Script())
+	cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"), "CHECKED="+filepath.Join(binDir, "checked"))
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	statuses := ParseDaemonStatusOutput(string(output))
+	require.Len(t, statuses, 2)
+	require.Equal(t, "RUNNING", statuses[0].Status)
+	require.Equal(t, "RUNNING", statuses[1].Status)
+}

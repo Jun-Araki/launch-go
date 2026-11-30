@@ -28,6 +28,7 @@ const (
 	SyncQueuesTriggerManual      SyncQueuesTrigger = "manual"
 	SyncQueuesTriggerScheduled   SyncQueuesTrigger = "scheduled"
 	SyncQueuesTriggerPostRestart SyncQueuesTrigger = "post_restart"
+	SyncQueuesTriggerStartup     SyncQueuesTrigger = "startup"
 )
 
 var errDaemonStatusTimeout = errors.New("daemon status check timed out")
@@ -112,9 +113,9 @@ func (j *SyncQueuesJob) Handle(ctx context.Context) error {
 	j.failedQueueIDs = nil
 
 	// Create a map of daemon ID to status for quick lookup
-	statusMap := make(map[string]*tasks.DaemonStatus)
-	for i := range statuses {
-		statusMap[statuses[i].DaemonID] = &statuses[i]
+	statusMap := make(map[string][]tasks.DaemonStatus)
+	for _, status := range statuses {
+		statusMap[status.DaemonID] = append(statusMap[status.DaemonID], status)
 	}
 
 	// Update each queue with its status
@@ -122,49 +123,23 @@ func (j *SyncQueuesJob) Handle(ctx context.Context) error {
 	var updateErrors []error
 	for i := range queues {
 		queue := &queues[i]
-		queue.LastStatusCheck = &now
-
-		// Look for status matching this queue's ID
-		if status, ok := statusMap[queue.ID]; ok {
-			queue.Running = strings.ToUpper(status.Status) == "RUNNING"
-
-			// Build info JSON
-			info := DaemonStatusInfo{
-				Uptime: tasks.FormatUptime(status.UptimeSeconds),
-				State:  status.Status,
-				PID:    status.PID,
-			}
-			if status.Error != "" {
-				info.Error = status.Error
-			}
-
-			infoJSON, err := json.Marshal(info)
-			if err == nil {
-				infoStr := string(infoJSON)
-				queue.Info = &infoStr
-			}
-		} else {
-			// Queue not found in supervisor status - mark as not running
-			queue.Running = false
-			info := DaemonStatusInfo{
-				State: "NOT_FOUND",
-				Error: "Daemon not found in supervisor",
-			}
-			infoJSON, err := json.Marshal(info)
-			if err == nil {
-				infoStr := string(infoJSON)
-				queue.Info = &infoStr
-			}
+		if !queue.IsInstalled() || queue.IsUninstalling() {
+			continue
 		}
+		info := queueDaemonStatus(statusMap[queue.ID], queue.NumProcs)
+		infoJSON, _ := json.Marshal(info)
+		queue.Running = info.State == "RUNNING"
 
 		// Update the queue in the database
-		if err := j.Deps.Repos.Queue().Update(ctx, queue); err != nil {
+		if err := j.Deps.Repos.Queue().UpdateFields(ctx, queue.ID, map[string]any{
+			"running": queue.Running, "last_status_check": &now, "info": string(infoJSON),
+		}); err != nil {
 			j.Deps.Logger.Error().Err(err).Str("queue_id", queue.ID).Msg("Failed to update queue status")
 			updateErrors = append(updateErrors, fmt.Errorf("update queue %s: %w", queue.ID, err))
 			continue
 		}
 
-		if !queue.Running && queue.InstalledAt != nil && queue.InstallationFailedAt == nil {
+		if !queue.Running && info.State != "STARTING" {
 			j.failedQueueIDs = append(j.failedQueueIDs, queue.ID)
 		}
 	}
@@ -192,10 +167,31 @@ func (j *SyncQueuesJob) Handle(ctx context.Context) error {
 			"failed_count":     len(j.failedQueueIDs),
 			"failed_queue_ids": j.failedQueueIDs,
 		})
-		j.notifyStoppedQueues(ctx, queues)
+		if j.Payload.Trigger != SyncQueuesTriggerStartup {
+			j.notifyStoppedQueues(ctx, queues)
+		}
 	}
 
 	return nil
+}
+
+func queueDaemonStatus(statuses []tasks.DaemonStatus, expected int) DaemonStatusInfo {
+	if len(statuses) == 0 {
+		return DaemonStatusInfo{State: "NOT_FOUND", Error: "Daemon not found in supervisor"}
+	}
+	selected := statuses[0]
+	for _, status := range statuses[1:] {
+		if strings.EqualFold(selected.Status, "RUNNING") || strings.EqualFold(status.Status, "FATAL") {
+			selected = status
+		}
+	}
+	if strings.EqualFold(selected.Status, "RUNNING") && len(statuses) < expected {
+		return DaemonStatusInfo{State: "STARTING"}
+	}
+	return DaemonStatusInfo{
+		State: strings.ToUpper(selected.Status), PID: selected.PID,
+		Uptime: tasks.FormatUptime(selected.UptimeSeconds), Error: selected.Error,
+	}
 }
 
 func (j *SyncQueuesJob) notifyStoppedQueues(ctx context.Context, queues []models.Queue) {
@@ -250,6 +246,13 @@ func NewSyncQueuesTask(siteID, serverID string, userID *string) (*asynq.Task, er
 		UserID:   userID,
 		Trigger:  trigger,
 	}, asynq.Timeout(syncQueuesJobTimeout))
+}
+
+// NewQueueStartupSyncTask reconciles a worker whose first health check is still pending.
+func NewQueueStartupSyncTask(siteID, serverID string) (*asynq.Task, error) {
+	return pkgjobs.Task(TypeSyncQueues, SyncQueuesPayload{
+		SiteID: siteID, ServerID: serverID, Trigger: SyncQueuesTriggerStartup,
+	}, asynq.Timeout(syncQueuesJobTimeout), asynq.Unique(syncQueuesJobTimeout+time.Minute))
 }
 
 func validateDaemonStatusResult(result *servertasks.TaskRunnerResult, timeout time.Duration) error {

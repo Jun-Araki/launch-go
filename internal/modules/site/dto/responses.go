@@ -58,6 +58,7 @@ type SiteResponse struct {
 	Features                     []string                         `json:"features,omitempty"`
 	EnabledFeatures              []string                         `json:"enabled_features,omitempty"`
 	PendingFeatures              []string                         `json:"pending_features,omitempty"`
+	ManualFeatureResources       map[string]string                `json:"manual_feature_resources"`
 	OctanePort                   *int                             `json:"octane_port,omitempty"`
 	OctaneServer                 *string                          `json:"octane_server,omitempty"`
 	ReverbPort                   *int                             `json:"reverb_port,omitempty"`
@@ -132,6 +133,7 @@ type QueueResponse struct {
 	Info                  map[string]any `json:"info,omitempty"`
 	LastStatusCheck       *string        `json:"last_status_check,omitempty"`
 	InstalledAt           *string        `json:"installed_at,omitempty"`
+	InstallationFailedAt  *string        `json:"installation_failed_at,omitempty"`
 	CreatedAt             string         `json:"created_at"`
 }
 
@@ -385,6 +387,7 @@ func ToQueueResponse(queue *models.Queue) QueueResponse {
 		Running:               queue.Running,
 		LastStatusCheck:       pkgdto.FormatTime(queue.LastStatusCheck),
 		InstalledAt:           pkgdto.FormatTime(queue.InstalledAt),
+		InstallationFailedAt:  pkgdto.FormatTime(queue.InstallationFailedAt),
 		CreatedAt:             pkgdto.FormatTimeOrEmpty(queue.CreatedAt),
 	}
 

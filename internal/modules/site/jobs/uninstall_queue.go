@@ -75,8 +75,8 @@ func (j *UninstallQueueJob) Handle(ctx context.Context) error {
 		return err
 	}
 
-	if result.GetExitCode() != 0 {
-		j.Deps.Logger.Error().Str("queue_id", queue.ID).Int("exit_code", result.GetExitCode()).Msg("Queue deletion failed")
+	if !result.IsSuccessful() {
+		return fmt.Errorf("failed to remove queue from supervisor: exit code %d", result.GetExitCode())
 	}
 
 	// Delete the queue record from database

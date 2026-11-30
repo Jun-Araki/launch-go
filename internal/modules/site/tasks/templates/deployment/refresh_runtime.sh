@@ -1,3 +1,4 @@
+echo '** Refresh PHP runtime **'
 # A read-only descriptor on the installed binary supplies a shared per-version
 # lock without creating writable lock files or granting new sudo permissions.
 (

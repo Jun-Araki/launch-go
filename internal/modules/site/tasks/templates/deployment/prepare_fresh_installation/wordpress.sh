@@ -1,3 +1,4 @@
+echo '** Install WordPress **'
 cd {{ .SitePath }}
 
 echo "Downloading the latest Wordpress release..."

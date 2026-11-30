@@ -1,8 +1,13 @@
 package tasks
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	dockertypes "github.com/kkz6/launch-go/internal/modules/docker/types"
 )
@@ -51,6 +56,31 @@ func TestBuildDeployScript_Image(t *testing.T) {
 	mustNotContain(t, s, "docker build")
 }
 
+// An early pull failure must leave its output under the reached step. The
+// fixture has neither a real registry nor a Docker daemon.
+func TestDeployApplicationLogsOnlyReachedSteps(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "docker-config"), []byte("{}"), 0600))
+	bin := filepath.Join(root, "bin")
+	require.NoError(t, os.Mkdir(bin, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho 'pull failed' >&2\nexit 23\n"), 0700))
+	script := buildDeployScript(DeployConfig{SourceType: dockertypes.SourceTypeImage, Image: "example/shop"})
+	script = strings.ReplaceAll(script, "/var/lib/launch/projects", root)
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "LAUNCH_SECRET_DIR="+root, "PATH="+bin+":"+os.Getenv("PATH"))
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 23, exit.ExitCode(), "%s", output)
+	require.Equal(t, []string{
+		"** Prepare deployment **",
+		"::LAUNCH::deploy_step::resolving_source",
+		"::LAUNCH::deploy_step::pulling_image",
+		"** Pull image **",
+		"pull failed",
+	}, strings.Split(strings.TrimSpace(string(output)), "\n"))
+}
+
 // TestBuildDeployScript_RecreateOnly pins the "Reload" path: even for a
 // git/dockerfile app (which would normally build), RecreateOnly skips
 // the build/clone/pull and re-runs the existing image with the fresh
@@ -66,6 +96,8 @@ func TestBuildDeployScript_RecreateOnly(t *testing.T) {
 		Image:         "ghcr.io/acme/api:launch-abc1234",
 		EnvVars:       []EnvVar{{Key: "FOO", Value: "bar"}},
 	})
+	mustContain(t, s, "** Check local image **")
+	mustNotContain(t, s, "** Build image **")
 	// Fallback image is the latest deployment's image_ref…
 	mustContain(t, s, `DOCKER_IMAGE="ghcr.io/acme/api:launch-abc1234"`)
 	// …but it prefers the running container's actual image.

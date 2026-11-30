@@ -52,7 +52,8 @@ func TestGetSiteHookDefaultsMatchesCreateDefaults(t *testing.T) {
 func TestGetSiteHookDefaultsLaravelCarriesTheBuildScript(t *testing.T) {
 	defaults := GetSiteHookDefaults(sitetypes.SiteTypeLaravel, false)
 
-	assert.Contains(t, defaults.HookAfterUpdatingRepository, "composer install")
+	assert.Contains(t, defaults.HookAfterUpdatingRepository, "echo '** Install dependencies **'\ncomposer install")
+	assert.Contains(t, defaults.HookAfterUpdatingRepository, "# echo '** Build assets **'\n# npm install")
 	assert.Contains(t, defaults.HookAfterUpdatingRepository, "artisan config:cache")
 	assert.Contains(t, defaults.HookBeforeUpdatingRepository, "artisan down")
 }

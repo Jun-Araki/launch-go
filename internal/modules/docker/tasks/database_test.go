@@ -136,6 +136,13 @@ func TestRunDatabaseScript_PullsImageAndStartsContainer(t *testing.T) {
 	}
 }
 
+func TestDatabaseVolumeHeadingRequiresWipe(t *testing.T) {
+	cfg := DatabaseRunConfig{Image: "postgres:16", VolumeName: "data"}
+	mustNotContain(t, RunDatabaseScript(cfg), "** Remove database volume **")
+	cfg.WipeVolume = true
+	mustContain(t, RunDatabaseScript(cfg), "echo '** Remove database volume **'\ndocker volume rm")
+}
+
 // Make sure the Engine type round-trips through the script renderer so
 // the type-safety on the renderer signature isn't accidentally
 // stringly-typed.

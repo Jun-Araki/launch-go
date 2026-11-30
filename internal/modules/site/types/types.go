@@ -116,18 +116,23 @@ func (s SiteType) GetDefaultAttributes(zeroDowntime bool) map[string]interface{}
 }
 
 func (s SiteType) laravelDefaults(zeroDowntime bool) map[string]interface{} {
-	installScript := `composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
-#npm install --prefer-offline --no-audit
-#npm run build
+	installScript := `echo '** Install dependencies **'
+composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+# echo '** Build assets **'
+# npm install --prefer-offline --no-audit
+# npm run build
+echo '** Link storage **'
 $PHP_BINARY artisan storage:link
+echo '** Cache application **'
 $PHP_BINARY artisan config:cache
 $PHP_BINARY artisan route:cache
 $PHP_BINARY artisan view:cache
 $PHP_BINARY artisan event:cache
+# echo '** Run migrations **'
 # $PHP_BINARY artisan migrate --force`
 
 	if !zeroDowntime {
-		installScript += "\n$PHP_BINARY artisan up"
+		installScript += "\necho '** Leave maintenance mode **'\n$PHP_BINARY artisan up"
 	}
 
 	defaults := map[string]interface{}{
@@ -152,7 +157,7 @@ $PHP_BINARY artisan event:cache
 		defaults["hook_before_making_current"] = installScript
 		defaults["hook_after_making_current"] = ""
 	} else {
-		defaults["hook_before_updating_repository"] = "$PHP_BINARY artisan down"
+		defaults["hook_before_updating_repository"] = "echo '** Enter maintenance mode **'\n$PHP_BINARY artisan down"
 		defaults["hook_after_updating_repository"] = installScript
 		defaults["hook_before_making_current"] = ""
 		defaults["hook_after_making_current"] = ""
@@ -162,7 +167,8 @@ $PHP_BINARY artisan event:cache
 }
 
 func (s SiteType) staticDefaults(zeroDowntime bool) map[string]interface{} {
-	script := `# npm install --prefer-offline --no-audit
+	script := `# echo '** Build assets **'
+# npm install --prefer-offline --no-audit
 # npm run build`
 
 	if zeroDowntime {

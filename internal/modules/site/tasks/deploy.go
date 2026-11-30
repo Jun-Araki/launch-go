@@ -541,24 +541,6 @@ func (s callbackData) NewTask() taskrunner.CallbackHandler {
 	}
 }
 
-// deploymentScript records the exact phases included in this site's script.
-// Markers share the output stream with the commands they describe. Hooks still
-// execute in the same shell, with their original working directory and state.
-type deploymentScript struct {
-	strings.Builder
-	steps []string
-}
-
-func (s *deploymentScript) startStep(id string) {
-	s.steps = append(s.steps, id)
-	fmt.Fprintf(&s.Builder, "\nprintf '::LAUNCH::deploy_step::%s::%%s\\n' \"$(date +%%s)\"\n", id)
-}
-
-func (s *deploymentScript) finish() string {
-	return "#!/bin/bash\nprintf '%s\\n' '::LAUNCH::deploy_plan::" + strings.Join(s.steps, ",") + "'\n" +
-		s.String() + "\nprintf '::LAUNCH::deploy_step::done::%s\\n' \"$(date +%s)\"\n"
-}
-
 // buildStandardScript generates the deployment script for standard deployment
 func buildStandardScript(opts DeployOptions) string {
 	site := opts.Site
@@ -570,11 +552,11 @@ func buildStandardScript(opts DeployOptions) string {
 	logsDir := site.GetLogsDirectory()
 	phpBinary := site.GetPhpBinary()
 
-	var scriptBuilder deploymentScript
+	var scriptBuilder strings.Builder
 
-	scriptBuilder.startStep("prepare_release")
+	scriptBuilder.WriteString("#!/bin/bash\n")
 	scriptBuilder.WriteString(templates.ShellDefaultsLenient())
-	scriptBuilder.WriteString("\n\n")
+	scriptBuilder.WriteString("\n\necho '** Prepare release **'\n")
 
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/shell_variables.sh", struct {
 		PHPBinary string
@@ -587,19 +569,19 @@ func buildStandardScript(opts DeployOptions) string {
 	scriptBuilder.WriteString("\n")
 
 	if site.InstalledAt != nil && site.HookBeforeUpdatingRepository != nil && *site.HookBeforeUpdatingRepository != "" {
-		scriptBuilder.startStep("before_update_hook")
+		scriptBuilder.WriteString("echo '** Before repository update **'\n")
 		scriptBuilder.WriteString("echo \"Running hook before updating repository\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd %s\n", repoDir))
 		scriptBuilder.WriteString(*site.HookBeforeUpdatingRepository + "\n\n")
 	}
 
 	if opts.RepositoryURL != "" {
-		scriptBuilder.startStep("update_repository")
+		scriptBuilder.WriteString("echo '** Update repository **'\n")
 		scriptBuilder.WriteString(renderUpdateRepository(opts, repoDir, ""))
 		scriptBuilder.WriteString("\n")
 
 		if site.HookAfterUpdatingRepository != nil && *site.HookAfterUpdatingRepository != "" {
-			scriptBuilder.startStep("after_update_hook")
+			scriptBuilder.WriteString("echo '** After repository update **'\n")
 			scriptBuilder.WriteString("echo \"Running hook after updating repository\"\n")
 			scriptBuilder.WriteString(fmt.Sprintf("cd %s\n", repoDir))
 			scriptBuilder.WriteString(*site.HookAfterUpdatingRepository + "\n\n")
@@ -607,7 +589,6 @@ func buildStandardScript(opts DeployOptions) string {
 	}
 
 	if site.InstalledAt == nil {
-		scriptBuilder.startStep("install_application")
 		scriptBuilder.WriteString(renderPrepareFreshInstallation(opts, repoDir, "", ""))
 		scriptBuilder.WriteString("\n")
 	}
@@ -616,11 +597,10 @@ func buildStandardScript(opts DeployOptions) string {
 		scriptBuilder.WriteString("echo \"Application already installed!\"\n\n")
 	}
 
-	scriptBuilder.startStep("reload_runtime")
 	scriptBuilder.WriteString(runtimeScript)
 	scriptBuilder.WriteString("\necho \"Done!\"\n")
 
-	return scriptBuilder.finish()
+	return scriptBuilder.String()
 }
 
 // buildZeroDowntimeScript generates the deployment script for zero-downtime deployment
@@ -640,11 +620,11 @@ func buildZeroDowntimeScript(opts DeployOptions) string {
 	currentDir := fmt.Sprintf("%s/current", site.Path)
 	logsDir := site.GetLogsDirectory()
 
-	var scriptBuilder deploymentScript
+	var scriptBuilder strings.Builder
 
-	scriptBuilder.startStep("prepare_release")
+	scriptBuilder.WriteString("#!/bin/bash\n")
 	scriptBuilder.WriteString(templates.ShellDefaultsLenient())
-	scriptBuilder.WriteString("\n\n")
+	scriptBuilder.WriteString("\n\necho '** Prepare release **'\n")
 
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/shell_variables.sh", struct {
 		PHPBinary string
@@ -670,19 +650,19 @@ fi
 	scriptBuilder.WriteString("\n")
 
 	if site.HookBeforeUpdatingRepository != nil && *site.HookBeforeUpdatingRepository != "" {
-		scriptBuilder.startStep("before_update_hook")
+		scriptBuilder.WriteString("echo '** Before repository update **'\n")
 		scriptBuilder.WriteString("echo \"Running hook before updating repository\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 		scriptBuilder.WriteString(*site.HookBeforeUpdatingRepository + "\n\n")
 	}
 
 	if opts.RepositoryURL != "" {
-		scriptBuilder.startStep("update_repository")
+		scriptBuilder.WriteString("echo '** Update repository **'\n")
 		scriptBuilder.WriteString(renderUpdateRepository(opts, repoDir, releaseDir))
 		scriptBuilder.WriteString("\n")
 
 		if site.HookAfterUpdatingRepository != nil && *site.HookAfterUpdatingRepository != "" {
-			scriptBuilder.startStep("after_update_hook")
+			scriptBuilder.WriteString("echo '** After repository update **'\n")
 			scriptBuilder.WriteString("echo \"Running hook after updating repository\"\n")
 			scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 			scriptBuilder.WriteString(*site.HookAfterUpdatingRepository + "\n\n")
@@ -690,12 +670,13 @@ fi
 	}
 
 	if site.InstalledAt == nil {
-		scriptBuilder.startStep("install_application")
 		scriptBuilder.WriteString(renderPrepareFreshInstallation(opts, repoDir, releaseDir, sharedDir))
 		scriptBuilder.WriteString("\n")
 	}
 
-	scriptBuilder.startStep("configure_release")
+	if len(site.SharedDirectories)+len(site.SharedFiles)+len(site.WriteableDirectories) > 0 {
+		scriptBuilder.WriteString("echo '** Configure release **'\n")
+	}
 	scriptBuilder.WriteString("# Link shared directories\n")
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/link_shared_directories.sh", struct {
 		SharedDirectories []string
@@ -733,13 +714,13 @@ fi
 	scriptBuilder.WriteString("\n")
 
 	if site.HookBeforeMakingCurrent != nil && *site.HookBeforeMakingCurrent != "" {
-		scriptBuilder.startStep("before_activate_hook")
+		scriptBuilder.WriteString("echo '** Before activation **'\n")
 		scriptBuilder.WriteString("echo \"Running hook before putting the site live\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 		scriptBuilder.WriteString(*site.HookBeforeMakingCurrent + "\n\n")
 	}
 
-	scriptBuilder.startStep("activate_release")
+	scriptBuilder.WriteString("echo '** Activate release **'\n")
 	scriptBuilder.WriteString("# Make deployment current\n")
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/make_deployment_current.sh", struct {
 		SitePath         string
@@ -751,19 +732,18 @@ fi
 		CurrentDirectory: currentDir,
 	}))
 	scriptBuilder.WriteString("\necho 'Current release updated.'\n")
-	scriptBuilder.startStep("reload_runtime")
 	scriptBuilder.WriteString(runtimeScript)
 	scriptBuilder.WriteString("\n")
 
 	if site.HookAfterMakingCurrent != nil && *site.HookAfterMakingCurrent != "" {
-		scriptBuilder.startStep("after_activate_hook")
+		scriptBuilder.WriteString("echo '** After activation **'\n")
 		scriptBuilder.WriteString("echo \"Running hook after putting the site live\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 		scriptBuilder.WriteString(*site.HookAfterMakingCurrent + "\n\n")
 	}
 
 	// Pruning must never run before the new release and its hooks succeed.
-	scriptBuilder.startStep("prune_releases")
+	scriptBuilder.WriteString("echo '** Clean up old releases **'\n")
 	scriptBuilder.WriteString("# Cleanup old releases\n")
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/cleanup_old_releases.sh", struct {
 		LatestDeploymentTimestamp string
@@ -780,7 +760,7 @@ fi
 
 	scriptBuilder.WriteString("echo \"Done!\"\n")
 
-	return withDeploymentLock(site.Path, scriptBuilder.finish())
+	return withDeploymentLock(site.Path, scriptBuilder.String())
 }
 
 func escapeShellPath(path string) string {

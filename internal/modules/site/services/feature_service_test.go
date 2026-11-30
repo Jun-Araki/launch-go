@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	servermodels "github.com/kkz6/launch-go/internal/modules/server/models"
 	servertypes "github.com/kkz6/launch-go/internal/modules/server/types"
@@ -123,4 +124,22 @@ func TestManualResourceDetectionFailsClosedAndScopesCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, site.PendingFeatures)
 	require.Error(t, repo.UpdateLaravelFeatures(ctx, "missing", func(*models.Site) error { t.Fatal("missing site must skip the callback"); return nil }))
+}
+
+func TestQueueStatusRemainsReadableDuringQueueOutage(t *testing.T) {
+	ctx := context.Background()
+	siteSvc, db := siteDeleteFixture(t)
+	redis := attachSiteDeleteQueue(t, siteSvc)
+	svc := NewQueueService(siteSvc.ServiceDeps())
+	svc.Queue = siteSvc.Queue
+	require.NoError(t, db.AutoMigrate(&models.Queue{}))
+	require.NoError(t, svc.Repos().Site().UpdateFields(ctx, "site", map[string]any{"type": sitetypes.SiteTypeGeneric}))
+	worker, err := svc.Create(ctx, "site", "server", "team", "user", &dto.CreateQueueRequest{Queue: "default"})
+	require.NoError(t, err)
+	require.NoError(t, svc.Repos().Queue().UpdateFields(ctx, worker.ID, map[string]any{"installed_at": time.Now()}))
+	redis.SetError("ERR scheduling unavailable")
+	workers, err := svc.List(ctx, "site", "server", "team")
+	require.NoError(t, err)
+	require.Len(t, workers, 1)
+	require.Equal(t, worker.ID, workers[0].ID)
 }

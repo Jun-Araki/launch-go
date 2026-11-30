@@ -127,11 +127,11 @@ func (j *InstallQueueJob) Handle(ctx context.Context) error {
 
 	startupTask := status.CheckDaemonStartup(queue.ID, queue.NumProcs)
 	startupTask.SetBeforeExecution(deploymentGuard)
-	result, err = j.Deps.RunTask(server, startupTask).AsRoot().ThrowOnError().Dispatch(ctx)
-	if err != nil {
-		return fmt.Errorf("check queue startup: %w", err)
+	result, err = j.Deps.RunTask(server, startupTask).AsRoot().Dispatch(ctx)
+	if err == nil {
+		err = validateDaemonStatusResult(result, startupTask.Timeout())
 	}
-	if err := validateDaemonStatusResult(result, startupTask.Timeout()); err != nil {
+	if err != nil {
 		return fmt.Errorf("check queue startup: %w", err)
 	}
 	var processes []tasks.DaemonStatus

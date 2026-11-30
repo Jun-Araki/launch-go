@@ -242,6 +242,8 @@ func restartQueueJobFixture(
 		&servermodels.Server{},
 		&servermodels.InstalledService{},
 		&servermodels.Task{},
+		&servermodels.Cron{},
+		&servermodels.Daemon{},
 		&sitemodels.Site{},
 		&sitemodels.Queue{},
 	))
@@ -309,6 +311,7 @@ func createRestartQueue(
 		QueueName:       "default",
 		StopSignal:      "TERM",
 		QueueConnection: "redis",
+		NumProcs:        1,
 	}
 	queue.SiteID = "site-1"
 	queue.ServerID = "server-1"

@@ -11,22 +11,39 @@ import (
 
 const CheckDaemonStatusTaskType = "common:check_daemon_status"
 
-var daemonStatusScript = `#!/bin/bash
-set -euo pipefail
+const daemonStatusScript = `set -euo pipefail
 
 # supervisorctl exits 3 when it successfully reports at least one process in a
 # non-running state. That is health data, not a failure of this status check.
 # Preserve genuine supervisor errors while allowing the parser to report
 # stopped/FATAL workers to the caller.
-set +e
-supervisor_output=$(supervisorctl status 2>&1)
-supervisor_exit=$?
-set -e
+for attempt in {1..12}; do
+    set +e
+    supervisor_output=$(supervisorctl status 2>&1)
+    supervisor_exit=$?
+    set -e
 
-if [ "$supervisor_exit" -ne 0 ] && [ "$supervisor_exit" -ne 3 ]; then
-    printf '%s\n' "$supervisor_output" >&2
-    exit "$supervisor_exit"
-fi
+    if [ "$supervisor_exit" -ne 0 ] && [ "$supervisor_exit" -ne 3 ]; then
+        printf '%s\n' "$supervisor_output" >&2
+        exit "$supervisor_exit"
+    fi
+    if [ -z "${startup_program:-}" ] || [ "$attempt" -eq 12 ]; then
+        break
+    fi
+
+    # Wait through Supervisor's start window and retries before persisting the
+    # status. Stop waiting once this program is running or a process is FATAL.
+    if awk -v program="$startup_program" -v expected="$startup_processes" '
+        $1 == program || index($1, program ":") == 1 {
+            running += ($2 == "RUNNING")
+            fatal += ($2 == "FATAL")
+        }
+        END { exit !(running >= expected || fatal > 0) }
+    ' <<< "$supervisor_output"; then
+        break
+    fi
+    sleep 1
+done
 
 # Parse the captured supervisor output.
 while read -r line; do
@@ -100,8 +117,18 @@ echo "===STATUS_CHECK_COMPLETE==="`
 func CheckDaemonStatus() *taskrunner.BaseTask {
 	return taskrunner.NewBaseTask(
 		taskrunner.WithName("Check Daemon Status"),
-		taskrunner.WithScript(daemonStatusScript),
+		taskrunner.WithScript("#!/bin/bash\n"+daemonStatusScript),
 		taskrunner.WithTimeoutSeconds(60),
+	)
+}
+
+// CheckDaemonStartup waits briefly for the configured processes to reach a settled state.
+func CheckDaemonStartup(program string, processes int) *taskrunner.BaseTask {
+	script := fmt.Sprintf("#!/bin/bash\nstartup_program=%s\nstartup_processes=%d\n", taskrunner.ShellQuote(program), max(1, processes))
+	return taskrunner.NewBaseTask(
+		taskrunner.WithName("Check Worker Startup"),
+		taskrunner.WithScript(script+daemonStatusScript),
+		taskrunner.WithTimeoutSeconds(30),
 	)
 }
 

@@ -3,7 +3,10 @@ package services
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/kkz6/launch-go/internal/modules/site/dto"
 	"github.com/kkz6/launch-go/internal/modules/site/jobs"
@@ -115,9 +118,23 @@ func (s *QueueService) createQueue(ctx context.Context, siteID, serverID, teamID
 		queueModel.Environment = req.Environment
 	}
 
-	if err := s.Repos().Queue().Create(ctx, queueModel); err != nil {
+	if site.Type.IsLaravel() {
+		err = s.Repos().Site().WithLockedSite(ctx, site.ID, func(tx *gorm.DB, current *models.Site) error {
+			if current.HasPendingFeature(jobs.FeatureQueue) || current.HasPendingFeature(jobs.FeatureHorizon) {
+				return ErrFeaturePending
+			}
+			return tx.Create(queueModel).Error
+		})
+	} else {
+		err = s.Repos().Queue().Create(ctx, queueModel)
+	}
+	if err != nil {
 		return nil, err
 	}
+
+	s.BroadcastToTeam(teamID, "queue.created", map[string]any{
+		"site_id": site.ID, "server_id": serverID, "queue_id": queueModel.ID,
+	})
 
 	// Only install the queue on the server if the site has been deployed
 	// Otherwise, the deploy callback will install pending queues after the first deployment
@@ -149,6 +166,17 @@ func (s *QueueService) List(ctx context.Context, siteID, serverID, teamID string
 	queues, err := s.Repos().Queue().FindBySite(ctx, siteID)
 	if err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(queues, func(q models.Queue) bool {
+		return q.IsInstalled() && !q.IsUninstalling() && q.LastStatusCheck == nil
+	}) {
+		task, err := jobs.NewQueueStartupSyncTask(siteID, serverID)
+		if err == nil {
+			err = s.EnqueueTask(task)
+		}
+		if err != nil {
+			s.LogError(err, "Could not schedule initial queue status check", "site_id", siteID)
+		}
 	}
 	out := make([]dto.QueueResponse, len(queues))
 	for i := range queues {

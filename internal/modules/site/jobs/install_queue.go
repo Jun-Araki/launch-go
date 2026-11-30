@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/site/models"
 	"github.com/kkz6/launch-go/internal/modules/site/tasks"
 	pkgjobs "github.com/kkz6/launch-go/internal/pkg/jobs"
+	"github.com/kkz6/launch-go/internal/pkg/launch/status"
 )
 
 const TypeInstallQueue = "site:install_queue"
@@ -104,7 +106,7 @@ func (j *InstallQueueJob) Handle(ctx context.Context) error {
 		return err
 	}
 
-	if result.GetExitCode() != 0 {
+	if !result.IsSuccessful() {
 		return fmt.Errorf("failed to upload queue config: exit code %d", result.GetExitCode())
 	}
 
@@ -119,19 +121,51 @@ func (j *InstallQueueJob) Handle(ctx context.Context) error {
 		return err
 	}
 
-	if result.GetExitCode() != 0 {
-		j.Deps.Logger.Error().Str("queue_id", queue.ID).Int("exit_code", result.GetExitCode()).Msg("Supervisor reload failed")
+	if !result.IsSuccessful() {
+		return fmt.Errorf("failed to reload supervisor: exit code %d", result.GetExitCode())
 	}
+
+	startupTask := status.CheckDaemonStartup(queue.ID, queue.NumProcs)
+	if err := deploymentGuard.attach(startupTask); err != nil {
+		return err
+	}
+	result, err = j.Deps.RunTask(server, startupTask).AsRoot().Dispatch(ctx)
+	if err != nil {
+		return fmt.Errorf("check queue startup: %w", err)
+	}
+	if err := validateDaemonStatusResult(result, startupTask.Timeout()); err != nil {
+		return fmt.Errorf("check queue startup: %w", err)
+	}
+	var processes []tasks.DaemonStatus
+	for _, process := range tasks.ParseDaemonStatusOutput(result.GetOutput()) {
+		if process.DaemonID == queue.ID {
+			processes = append(processes, process)
+		}
+	}
+	if len(processes) == 0 {
+		return fmt.Errorf("queue %s did not appear in supervisor", queue.ID)
+	}
+	info := queueDaemonStatus(processes, queue.NumProcs)
+	infoJSON, _ := json.Marshal(info)
 
 	if err := deploymentGuard.validate(ctx); err != nil {
 		return err
 	}
-	// Mark queue as installed
 	now := time.Now()
-	queue.InstalledAt = &now
-	queue.InstallationFailedAt = nil
-	if err := j.Deps.Repos.Queue().Update(ctx, queue); err != nil {
-		j.Deps.Logger.Error().Err(err).Msg("Failed to update queue installed status")
+	if err := j.Deps.Repos.Queue().UpdateFields(ctx, queue.ID, map[string]any{
+		"installed_at": &now, "installation_failed_at": nil,
+		"running": info.State == "RUNNING", "last_status_check": &now, "info": string(infoJSON),
+	}); err != nil {
+		return fmt.Errorf("update installed queue status: %w", err)
+	}
+	if info.State == "STARTING" {
+		sync, err := NewQueueStartupSyncTask(site.ID, server.ID)
+		if err == nil {
+			err = j.Deps.DispatchTaskIn(sync, 5*time.Second)
+		}
+		if err != nil {
+			j.Deps.Logger.Warn().Err(err).Str("queue_id", queue.ID).Msg("Could not schedule queue status follow-up")
+		}
 	}
 
 	// Broadcast success
@@ -151,6 +185,8 @@ func (j *InstallQueueJob) Failed(ctx context.Context, err error) {
 		Str("site_id", j.Payload.SiteID).
 		Str("queue_id", j.Payload.QueueID).
 		Msg("Install queue job failed")
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 
 	// Mark installation as failed
 	queue, findErr := j.Deps.Repos.Queue().FindByID(ctx, j.Payload.QueueID)
@@ -168,11 +204,16 @@ func (j *InstallQueueJob) Failed(ctx context.Context, err error) {
 		}
 	}
 	now := time.Now()
-	queue.InstalledAt = nil
-	queue.InstallationFailedAt = &now
-	if updateErr := j.Deps.Repos.Queue().Update(ctx, queue); updateErr != nil {
+	if updateErr := j.Deps.Repos.Queue().UpdateFields(ctx, queue.ID, map[string]any{
+		"installed_at": nil, "installation_failed_at": &now, "running": false,
+		"last_status_check": nil, "info": nil,
+	}); updateErr != nil {
 		j.Deps.Logger.Error().Err(updateErr).Str("queue_id", queue.ID).Msg("Failed to persist queue installation failure")
+		return
 	}
+	j.Deps.BroadcastToTeam(queue.TeamID, "queue.installation_failed", map[string]any{
+		"site_id": queue.SiteID, "server_id": queue.ServerID, "queue_id": queue.ID,
+	})
 }
 
 // NewInstallQueueTask creates an install queue job

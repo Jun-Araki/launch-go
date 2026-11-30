@@ -59,6 +59,14 @@ func (s *SiteService) SetServerReader(reader contracts.ServerReader) {
 	s.serverReader = reader
 }
 
+func (s *SiteService) GetManualLaravelResources(ctx context.Context, site *models.Site) map[string]string {
+	resources, err := s.Repos().Site().ManualLaravelResources(ctx, site)
+	if err != nil {
+		s.LogError(err, "Could not read configured Laravel resources", "site_id", site.ID)
+	}
+	return resources
+}
+
 // SetGitReader sets the git reader for cross-module queries
 func (s *SiteService) SetGitReader(reader contracts.GitReader) {
 	s.gitReader = reader

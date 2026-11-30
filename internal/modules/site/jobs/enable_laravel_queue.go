@@ -8,6 +8,7 @@ import (
 
 	servermodels "github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/site/models"
+	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	pkgjobs "github.com/kkz6/launch-go/internal/pkg/jobs"
 )
 
@@ -62,15 +63,19 @@ func (j *EnableLaravelQueueJob) Handle(ctx context.Context) error {
 		return err
 	}
 
-	// Only install the queue on the server if the site has been deployed
-	// Otherwise, the deploy callback will install pending queues after the first deployment
-	if site.InstalledAt != nil {
-		if err := j.DispatchInstallQueue(ctx, queue.ID, site.ID, j.Payload.UserID); err != nil {
-			return err
+	// First deployment installs configured workers for sites that are not yet live.
+	if site.InstalledAt != nil && !queue.IsInstalled() {
+		install := InstallQueueJob{Deps: j.Deps, Payload: InstallQueuePayload{
+			SiteID: site.ID, QueueID: queue.ID, UserID: j.Payload.UserID,
+		}}
+		if err := install.Handle(ctx); err != nil {
+			return fmt.Errorf("install Laravel queue worker: %w", err)
 		}
 	}
 
-	j.EnableFeature(ctx, site, FeatureQueue, &queue.ID, nil)
+	if err := j.EnableFeature(ctx, site, FeatureQueue, &queue.ID, nil); err != nil {
+		return err
+	}
 	j.BroadcastFeatureEnabled(server, FeatureQueue, site.ID, queue.ID)
 	j.Deps.Logger.Info().Str("site_id", site.ID).Str("queue_id", queue.ID).Msg("Laravel queue worker enabled successfully")
 
@@ -79,6 +84,14 @@ func (j *EnableLaravelQueueJob) Handle(ctx context.Context) error {
 
 // createQueueWithConfig creates a queue record with full queue worker configuration
 func (j *EnableLaravelQueueJob) createQueueWithConfig(ctx context.Context, site *models.Site, server *servermodels.Server, userID string) (*models.Queue, error) {
+	queueID := featureResourceID(site.ID, FeatureQueue)
+	queue, err := j.Deps.Repos.Queue().FindByIDAndSite(ctx, queueID, site.ID)
+	if err == nil {
+		return queue, nil
+	}
+	if !fiberutil.IsNotFound(err) {
+		return nil, err
+	}
 	command := fmt.Sprintf("%s %s/artisan queue:work", site.GetPhpBinary(), site.GetApplicationDirectory())
 
 	maxTries := 3
@@ -89,7 +102,7 @@ func (j *EnableLaravelQueueJob) createQueueWithConfig(ctx context.Context, site 
 
 	appDir := site.GetApplicationDirectory()
 
-	queue := &models.Queue{
+	queue = &models.Queue{
 		Command:               command,
 		Directory:             &appDir,
 		User:                  site.User,
@@ -109,7 +122,9 @@ func (j *EnableLaravelQueueJob) createQueueWithConfig(ctx context.Context, site 
 		RunOnMaintenance:      false,
 		RunWithListen:         false,
 	}
+	queue.ID = queueID
 	queue.SiteID = site.ID
+	queue.TeamID = site.TeamID
 	queue.ServerID = server.ID
 	queue.UserID = userID
 
@@ -122,6 +137,11 @@ func (j *EnableLaravelQueueJob) createQueueWithConfig(ctx context.Context, site 
 
 // Failed handles job failure
 func (j *EnableLaravelQueueJob) Failed(ctx context.Context, err error) {
+	queueID := featureResourceID(j.Payload.SiteID, FeatureQueue)
+	if queue, findErr := j.Deps.Repos.Queue().FindByIDAndSite(ctx, queueID, j.Payload.SiteID); findErr == nil && !queue.IsInstalled() {
+		install := InstallQueueJob{Deps: j.Deps, Payload: InstallQueuePayload{SiteID: j.Payload.SiteID, QueueID: queueID}}
+		install.Failed(ctx, err)
+	}
 	j.HandleFailure(ctx, err, j.Payload.SiteID, FeatureQueue, "Failed to enable Laravel queue worker")
 }
 

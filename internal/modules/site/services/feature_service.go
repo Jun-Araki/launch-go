@@ -5,11 +5,13 @@ import (
 	"fmt"
 
 	"github.com/hibiken/asynq"
+	"gorm.io/gorm"
 
 	servertypes "github.com/kkz6/launch-go/internal/modules/server/types"
 	"github.com/kkz6/launch-go/internal/modules/site/contracts"
 	"github.com/kkz6/launch-go/internal/modules/site/jobs"
 	"github.com/kkz6/launch-go/internal/modules/site/models"
+	"github.com/kkz6/launch-go/internal/modules/site/repositories"
 	sitetypes "github.com/kkz6/launch-go/internal/modules/site/types"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 )
@@ -27,7 +29,6 @@ type taskFactoryFn func(siteID, serverID string, userID *string) (*asynq.Task, e
 var enableTaskFactories = map[sitetypes.LaravelFeature]taskFactoryFn{
 	sitetypes.LaravelFeatureScheduler: jobs.NewEnableLaravelSchedulerTask,
 	sitetypes.LaravelFeatureQueue:     jobs.NewEnableLaravelQueueTask,
-	sitetypes.LaravelFeatureHorizon:   jobs.NewEnableLaravelHorizonTask,
 	sitetypes.LaravelFeatureInertia:   jobs.NewEnableLaravelInertiaTask,
 	sitetypes.LaravelFeatureOctane:    jobs.NewEnableLaravelOctaneTask,
 	sitetypes.LaravelFeatureReverb:    jobs.NewEnableLaravelReverbTask,
@@ -95,21 +96,6 @@ func (s *FeatureService) EnableFeature(ctx context.Context, siteID, serverID, te
 		return fiberutil.Conflict(fmt.Sprintf("%s is already enabled", feature.Label()))
 	}
 
-	// Check conflicts — for Horizon with DeleteQueues, auto-remove the queue conflict
-	for _, conflict := range feature.ConflictsWith() {
-		if !site.HasEnabledFeature(conflict.String()) {
-			continue
-		}
-
-		if feature != sitetypes.LaravelFeatureHorizon || conflict != sitetypes.LaravelFeatureQueue || !opts.DeleteQueues {
-			return fiberutil.Conflict(fmt.Sprintf("Cannot enable %s while %s is enabled — disable %s first", feature.Label(), conflict.Label(), conflict.Label()))
-		}
-
-		if err := s.removeQueueFeature(ctx, site, serverID, userID); err != nil {
-			return fmt.Errorf("failed to remove queue workers: %w", err)
-		}
-	}
-
 	// Check Redis dependency for Horizon
 	if feature == sitetypes.LaravelFeatureHorizon {
 		if err := s.checkRedisInstalled(ctx, serverID); err != nil {
@@ -118,20 +104,23 @@ func (s *FeatureService) EnableFeature(ctx context.Context, siteID, serverID, te
 	}
 
 	// Add to pending features
-	site.AddPendingFeature(featureName)
-	if err := s.Repos().Site().UpdateFields(ctx, site.ID, map[string]interface{}{
-		"pending_features": site.PendingFeatures,
-	}); err != nil {
+	if err := s.reserveFeature(ctx, site.ID, feature, true, opts.DeleteQueues); err != nil {
 		return err
 	}
 
-	// Dispatch the enable job — Reverb uses custom options for env/caddyfile
-	if feature == sitetypes.LaravelFeatureReverb {
-		if err := s.dispatchReverbWithOptions(site, serverID, userID, opts); err != nil {
-			s.rollbackPendingFeature(ctx, site, featureName)
-			return err
+	switch feature {
+	case sitetypes.LaravelFeatureReverb:
+		err = s.dispatchReverbWithOptions(site, serverID, userID, opts)
+	case sitetypes.LaravelFeatureHorizon:
+		var task *asynq.Task
+		task, err = jobs.NewEnableLaravelHorizonTaskWithReplacement(site.ID, serverID, userID, opts.DeleteQueues)
+		if err == nil {
+			err = s.EnqueueTask(task)
 		}
-	} else if err := s.dispatchFeatureJob(enableTaskFactories, site, serverID, userID, feature); err != nil {
+	default:
+		err = s.dispatchFeatureJob(enableTaskFactories, site, serverID, userID, feature)
+	}
+	if err != nil {
 		s.rollbackPendingFeature(ctx, site, featureName)
 		return err
 	}
@@ -139,38 +128,6 @@ func (s *FeatureService) EnableFeature(ctx context.Context, siteID, serverID, te
 	s.broadcastSiteUpdate(ctx, serverID, site)
 
 	return nil
-}
-
-// removeQueueFeature removes the queue feature and all queue workers for a site
-func (s *FeatureService) removeQueueFeature(ctx context.Context, site *models.Site, serverID string, userID *string) error {
-	// Remove the queue feature from enabled_features
-	site.RemoveEnabledFeature("queue")
-
-	// Find all queue records for this site and dispatch uninstall for each
-	queues, err := s.Repos().Queue().FindBySite(ctx, site.ID)
-	if err != nil {
-		return fmt.Errorf("failed to find queues: %w", err)
-	}
-
-	for _, q := range queues {
-		task, err := jobs.NewUninstallQueueTask(site.ID, q.ID, userID)
-		if err != nil {
-			continue
-		}
-		if err := s.EnqueueTask(task); err != nil {
-			s.LogError(err, "failed to enqueue queue uninstall", "queue_id", q.ID)
-			continue
-		}
-
-		if err := s.Repos().Queue().Delete(ctx, q.ID); err != nil {
-			s.LogError(err, "failed to delete queue after uninstall dispatch", "queue_id", q.ID)
-		}
-	}
-
-	// Update site features
-	return s.Repos().Site().UpdateFields(ctx, site.ID, map[string]interface{}{
-		"enabled_features": site.EnabledFeatures,
-	})
 }
 
 // dispatchReverbWithOptions dispatches the Reverb enable job with env/caddyfile options
@@ -215,10 +172,7 @@ func (s *FeatureService) DisableFeature(ctx context.Context, siteID, serverID, t
 	}
 
 	// Add to pending features
-	site.AddPendingFeature(featureName)
-	if err := s.Repos().Site().UpdateFields(ctx, site.ID, map[string]interface{}{
-		"pending_features": site.PendingFeatures,
-	}); err != nil {
+	if err := s.reserveFeature(ctx, site.ID, feature, false, false); err != nil {
 		return err
 	}
 
@@ -231,6 +185,39 @@ func (s *FeatureService) DisableFeature(ctx context.Context, siteID, serverID, t
 	s.broadcastSiteUpdate(ctx, serverID, site)
 
 	return nil
+}
+
+func (s *FeatureService) reserveFeature(ctx context.Context, siteID string, feature sitetypes.LaravelFeature, enable, replaceQueues bool) error {
+	return s.Repos().Site().WithLockedSite(ctx, siteID, func(tx *gorm.DB, site *models.Site) error {
+		if site.HasPendingFeature(feature.String()) {
+			return ErrFeaturePending
+		}
+		if site.HasEnabledFeature(feature.String()) == enable {
+			return fiberutil.Conflict(fmt.Sprintf("%s already has the requested state", feature.Label()))
+		}
+		if enable {
+			resources, err := repositories.FindManualLaravelResources(ctx, tx, site)
+			if err != nil {
+				return fmt.Errorf("check existing Laravel configuration: %w", err)
+			}
+			if err := resources.CheckEnable(feature); err != nil {
+				return err
+			}
+			for _, conflict := range feature.ConflictsWith() {
+				if site.HasPendingFeature(conflict.String()) {
+					return ErrFeaturePending
+				}
+				canReplace := replaceQueues && feature == sitetypes.LaravelFeatureHorizon && conflict == sitetypes.LaravelFeatureQueue
+				if site.HasEnabledFeature(conflict.String()) && !canReplace {
+					return fiberutil.Conflict(fmt.Sprintf("Cannot enable %s while %s is enabled — disable %s first", feature.Label(), conflict.Label(), conflict.Label()))
+				}
+			}
+		} else if feature == sitetypes.LaravelFeatureQueue && site.HasPendingFeature(sitetypes.LaravelFeatureHorizon.String()) {
+			return ErrFeaturePending
+		}
+		site.AddPendingFeature(feature.String())
+		return tx.Model(site).Select("PendingFeatures").Updates(site).Error
+	})
 }
 
 // checkRedisInstalled checks if Redis is installed on the server
@@ -292,9 +279,9 @@ func (s *FeatureService) dispatchFeatureJob(factories map[sitetypes.LaravelFeatu
 
 // rollbackPendingFeature removes a feature from pending on dispatch failure
 func (s *FeatureService) rollbackPendingFeature(ctx context.Context, site *models.Site, featureName string) {
-	site.RemovePendingFeature(featureName)
-	if err := s.Repos().Site().UpdateFields(ctx, site.ID, map[string]interface{}{
-		"pending_features": site.PendingFeatures,
+	if err := s.Repos().Site().UpdateLaravelFeatures(ctx, site.ID, func(current *models.Site) error {
+		current.RemovePendingFeature(featureName)
+		return nil
 	}); err != nil {
 		s.LogError(err, "failed to roll back pending feature", "site_id", site.ID, "feature", featureName)
 	}

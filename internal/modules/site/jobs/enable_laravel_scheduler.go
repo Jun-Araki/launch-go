@@ -11,7 +11,9 @@ import (
 	servertypes "github.com/kkz6/launch-go/internal/modules/server/types"
 	"github.com/kkz6/launch-go/internal/modules/site/models"
 	"github.com/kkz6/launch-go/internal/pkg/dbtype"
+	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	pkgjobs "github.com/kkz6/launch-go/internal/pkg/jobs"
+	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
 )
 
 const TypeEnableLaravelScheduler = "site:enable_laravel_scheduler"
@@ -64,11 +66,18 @@ func (j *EnableLaravelSchedulerJob) Handle(ctx context.Context) error {
 		return err
 	}
 
-	if err := j.dispatchInstallCron(ctx, cron.ID, server.ID); err != nil {
-		return err
+	if !cron.IsInstalled() {
+		install := serverjobs.InstallCronJob{Deps: j.serverJobDeps(), Payload: serverjobs.InstallCronPayload{
+			ServerID: server.ID, CronID: cron.ID, UserID: j.Payload.UserID,
+		}}
+		if err := install.Handle(ctx); err != nil {
+			return fmt.Errorf("install Laravel scheduler: %w", err)
+		}
 	}
 
-	j.EnableFeature(ctx, site, FeatureScheduler, nil, &cron.ID)
+	if err := j.EnableFeature(ctx, site, FeatureScheduler, nil, &cron.ID); err != nil {
+		return err
+	}
 	j.BroadcastSchedulerEnabled(server, site.ID, cron.ID)
 	j.Deps.Logger.Info().Str("site_id", site.ID).Str("cron_id", cron.ID).Msg("Laravel scheduler enabled successfully")
 
@@ -77,11 +86,22 @@ func (j *EnableLaravelSchedulerJob) Handle(ctx context.Context) error {
 
 // createSchedulerCron creates the cron record for Laravel scheduler
 func (j *EnableLaravelSchedulerJob) createSchedulerCron(ctx context.Context, site *models.Site, server *servermodels.Server) (*servermodels.Cron, error) {
+	cronID := featureResourceID(site.ID, FeatureScheduler)
+	cron, err := j.Deps.ServerRepos.Cron().FindByIDAndServer(ctx, cronID, server.ID)
+	if err == nil {
+		if cron.SiteID == nil || *cron.SiteID != site.ID {
+			return nil, fmt.Errorf("scheduler does not belong to site %s", site.ID)
+		}
+		return cron, nil
+	}
+	if !fiberutil.IsNotFound(err) {
+		return nil, err
+	}
 	command := fmt.Sprintf("cd %s && %s artisan schedule:run >> /dev/null 2>&1",
-		site.GetApplicationDirectory(), site.GetPhpBinary())
+		taskrunner.ShellQuote(site.GetApplicationDirectory()), taskrunner.ShellQuote(site.GetPhpBinary()))
 
 	schedule := servertypes.CronEveryMinute
-	cron := &servermodels.Cron{
+	cron = &servermodels.Cron{
 		SiteID:     &site.ID,
 		Expression: schedule.Expression(),
 		Command:    dbtype.EncryptedString(command),
@@ -89,6 +109,7 @@ func (j *EnableLaravelSchedulerJob) createSchedulerCron(ctx context.Context, sit
 		Frequency:  schedule.FrequencyName(),
 		Hidden:     false,
 	}
+	cron.ID = cronID
 	cron.ServerID = server.ID
 
 	if err := j.Deps.ServerRepos.Cron().Create(ctx, cron); err != nil {
@@ -98,25 +119,15 @@ func (j *EnableLaravelSchedulerJob) createSchedulerCron(ctx context.Context, sit
 	return cron, nil
 }
 
-// dispatchInstallCron dispatches the server InstallCron job
-func (j *EnableLaravelSchedulerJob) dispatchInstallCron(ctx context.Context, cronID, serverID string) error {
-	task, err := serverjobs.NewInstallCronTask(serverID, cronID, j.Payload.UserID)
-	if err != nil {
-		return err
-	}
-
-	if err := j.Deps.DispatchTask(task); err != nil {
-		if cleanupErr := j.Deps.ServerRepos.Cron().Delete(ctx, cronID); cleanupErr != nil {
-			j.Deps.Logger.Error().Err(cleanupErr).Str("cron_id", cronID).Msg("Failed to clean up scheduler cron after dispatch failure")
-		}
-		return fmt.Errorf("failed to dispatch install cron job: %w", err)
-	}
-
-	return nil
-}
-
 // Failed handles job failure
 func (j *EnableLaravelSchedulerJob) Failed(ctx context.Context, err error) {
+	cronID := featureResourceID(j.Payload.SiteID, FeatureScheduler)
+	if cron, findErr := j.Deps.ServerRepos.Cron().FindByIDAndServer(ctx, cronID, j.Payload.ServerID); findErr == nil && !cron.IsInstalled() {
+		install := serverjobs.InstallCronJob{Deps: j.serverJobDeps(), Payload: serverjobs.InstallCronPayload{
+			ServerID: j.Payload.ServerID, CronID: cronID, UserID: j.Payload.UserID,
+		}}
+		install.Failed(ctx, err)
+	}
 	j.HandleFailure(ctx, err, j.Payload.SiteID, FeatureScheduler, "Failed to enable Laravel scheduler")
 }
 

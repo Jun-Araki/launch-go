@@ -9,6 +9,7 @@ import (
 	serverjobs "github.com/kkz6/launch-go/internal/modules/server/jobs"
 	servermodels "github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/site/models"
+	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	pkgjobs "github.com/kkz6/launch-go/internal/pkg/jobs"
 )
 
@@ -25,6 +26,7 @@ type DisableLaravelSchedulerPayload struct {
 type DisableLaravelSchedulerJob struct {
 	Deps    *JobDeps
 	Payload DisableLaravelSchedulerPayload
+	FeatureJobHelpers
 
 	// Model fields for Failed() callback
 	site   *models.Site
@@ -33,7 +35,7 @@ type DisableLaravelSchedulerJob struct {
 
 // NewDisableLaravelSchedulerJob creates a new DisableLaravelSchedulerJob
 func NewDisableLaravelSchedulerJob(p DisableLaravelSchedulerPayload) pkgjobs.Handler {
-	return &DisableLaravelSchedulerJob{Deps: deps, Payload: p}
+	return &DisableLaravelSchedulerJob{Deps: deps, Payload: p, FeatureJobHelpers: FeatureJobHelpers{Deps: deps}}
 }
 
 // Handle executes the disable scheduler job
@@ -48,8 +50,7 @@ func (j *DisableLaravelSchedulerJob) Handle(ctx context.Context) error {
 	// Check if scheduler is enabled
 	feature := site.GetEnabledFeature("scheduler")
 	if feature == nil || feature.CronID == nil {
-		j.Deps.Logger.Info().Str("site_id", site.ID).Msg("Scheduler not enabled, nothing to disable")
-		return nil
+		return j.disableFeature(ctx, site.ID, FeatureScheduler)
 	}
 
 	cronID := *feature.CronID
@@ -67,26 +68,22 @@ func (j *DisableLaravelSchedulerJob) Handle(ctx context.Context) error {
 		Str("cron_id", cronID).
 		Msg("Disabling Laravel scheduler")
 
-	// Dispatch UninstallCron job
-	if err := j.dispatchUninstallCron(cronID, server.ID); err != nil {
-		j.Deps.Logger.Error().Err(err).Msg("Failed to dispatch uninstall cron job")
-		// Continue to update the site's features even if dispatch fails
+	cron, err := j.Deps.ServerRepos.Cron().FindByIDAndServer(ctx, cronID, server.ID)
+	if err == nil {
+		if cron.SiteID == nil || *cron.SiteID != site.ID {
+			return fmt.Errorf("scheduler does not belong to site %s", site.ID)
+		}
+		uninstall := serverjobs.UninstallCronJob{Deps: j.serverJobDeps(), Payload: serverjobs.UninstallCronPayload{
+			ServerID: server.ID, CronID: cronID, UserID: j.Payload.UserID,
+		}}
+		if err := uninstall.Handle(ctx); err != nil {
+			return fmt.Errorf("uninstall Laravel scheduler: %w", err)
+		}
+	} else if !fiberutil.IsNotFound(err) {
+		return err
 	}
-
-	// Delete the cron record
-	if err := j.Deps.ServerRepos.Cron().Delete(ctx, cronID); err != nil {
-		j.Deps.Logger.Error().Err(err).Str("cron_id", cronID).Msg("Failed to delete cron record")
-	}
-
-	// Update site's enabled_features
-	site.RemoveEnabledFeature("scheduler")
-	site.RemovePendingFeature("scheduler")
-
-	if err := j.Deps.Repos.Site().UpdateFields(ctx, site.ID, map[string]interface{}{
-		"enabled_features": site.EnabledFeatures,
-		"pending_features": site.PendingFeatures,
-	}); err != nil {
-		j.Deps.Logger.Error().Err(err).Msg("Failed to update site enabled_features")
+	if err := j.disableFeature(ctx, site.ID, FeatureScheduler); err != nil {
+		return err
 	}
 
 	// Broadcast success
@@ -99,29 +96,9 @@ func (j *DisableLaravelSchedulerJob) Handle(ctx context.Context) error {
 	return nil
 }
 
-// dispatchUninstallCron dispatches the server UninstallCron job
-func (j *DisableLaravelSchedulerJob) dispatchUninstallCron(cronID, serverID string) error {
-	task, err := serverjobs.NewUninstallCronTask(serverID, cronID, j.Payload.UserID)
-	if err != nil {
-		return err
-	}
-	return j.Deps.DispatchTask(task)
-}
-
 // Failed handles job failure
 func (j *DisableLaravelSchedulerJob) Failed(ctx context.Context, err error) {
-	j.Deps.Logger.Error().Err(err).Str("site_id", j.Payload.SiteID).Msg("Failed to disable Laravel scheduler")
-
-	// Remove from pending features
-	site, findErr := j.Deps.Repos.Site().FindByID(ctx, j.Payload.SiteID)
-	if findErr == nil {
-		site.RemovePendingFeature("scheduler")
-		if updateErr := j.Deps.Repos.Site().UpdateFields(ctx, site.ID, map[string]interface{}{
-			"pending_features": site.PendingFeatures,
-		}); updateErr != nil {
-			j.Deps.Logger.Error().Err(updateErr).Str("site_id", site.ID).Msg("Failed to clear pending scheduler feature")
-		}
-	}
+	j.HandleFailure(ctx, err, j.Payload.SiteID, FeatureScheduler, "Failed to disable Laravel scheduler")
 }
 
 // NewDisableLaravelSchedulerTask creates a disable scheduler task

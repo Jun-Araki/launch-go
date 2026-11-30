@@ -208,3 +208,157 @@ func TestFeatureJobsRecognizeExistingManualLaravelConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, resources, FeatureScheduler, "another site's daemon must not match")
 }
+
+func TestLaravelWorkersCanBeDisabledBeforeOrAfterInstallation(t *testing.T) {
+	for _, feature := range []string{FeatureInertia, FeatureHorizon, FeatureQueue} {
+		for _, installed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/installed_%t", feature, installed), func(t *testing.T) {
+				ctx := context.Background()
+				jobDeps, dispatcher, db := restartQueueJobFixture(t)
+				var events uninstallEvents
+				jobDeps.Broadcaster = &events
+				require.NoError(t, jobDeps.Repos.Site().UpdateFields(ctx, "site-1", map[string]any{"type": sitetypes.SiteTypeLaravel}))
+				id := featureResourceID("site-1", feature)
+				createRestartQueue(t, db, id, installed, false)
+				var disable interface {
+					Handle(context.Context) error
+					Failed(context.Context, error)
+				}
+				h := FeatureJobHelpers{Deps: jobDeps}
+				switch feature {
+				case FeatureHorizon:
+					disable = &DisableLaravelHorizonJob{Deps: jobDeps, FeatureJobHelpers: h, Payload: DisableLaravelHorizonPayload{SiteID: "site-1", ServerID: "server-1"}}
+				case FeatureQueue:
+					disable = &DisableLaravelQueueJob{Deps: jobDeps, FeatureJobHelpers: h, Payload: DisableLaravelQueuePayload{SiteID: "site-1", ServerID: "server-1"}}
+				case FeatureInertia:
+					disable = &DisableLaravelInertiaJob{Deps: jobDeps, FeatureJobHelpers: h, Payload: DisableLaravelInertiaPayload{SiteID: "site-1", ServerID: "server-1"}}
+				}
+				require.NoError(t, jobDeps.Repos.Site().UpdateLaravelFeatures(ctx, "site-1", func(s *sitemodels.Site) error {
+					s.AddEnabledFeature(sitemodels.EnabledFeature{Name: feature, QueueID: &id})
+					s.AddPendingFeature(feature)
+					return nil
+				}))
+				if installed {
+					dispatcher.SetDefaultFailure(1, "supervisor unavailable")
+					err := disable.Handle(ctx)
+					require.ErrorContains(t, err, "supervisor")
+					disable.Failed(ctx, err)
+					site, err := jobDeps.Repos.Site().FindByID(ctx, "site-1")
+					require.NoError(t, err)
+					require.True(t, site.HasEnabledFeature(feature))
+					require.False(t, site.HasPendingFeature(feature))
+					dispatcher.SetResult("Delete Queue Config", &taskrunner.TaskResult{})
+				}
+				require.NoError(t, disable.Handle(ctx))
+				require.NoError(t, disable.Handle(ctx))
+				_, err := jobDeps.Repos.Queue().FindByID(ctx, id)
+				require.Error(t, err)
+				site, err := jobDeps.Repos.Site().FindByID(ctx, "site-1")
+				require.NoError(t, err)
+				require.False(t, site.HasEnabledFeature(feature))
+				if !installed {
+					require.Zero(t, dispatcher.ExecutionCount())
+				}
+			})
+		}
+	}
+}
+
+func TestLaravelFeatureEnableRetriesReuseResources(t *testing.T) {
+	for _, feature := range []string{FeatureScheduler, FeatureQueue, FeatureInertia} {
+		t.Run(feature, func(t *testing.T) {
+			ctx := context.Background()
+			deps, dispatcher, _ := restartQueueJobFixture(t)
+			require.NoError(t, deps.Repos.Site().UpdateFields(ctx, "site-1", map[string]any{"type": sitetypes.SiteTypeLaravel, "installed_at": time.Now()}))
+			h := FeatureJobHelpers{Deps: deps}
+			var job interface {
+				Handle(context.Context) error
+				Failed(context.Context, error)
+			}
+			switch feature {
+			case FeatureScheduler:
+				job = &EnableLaravelSchedulerJob{Deps: deps, FeatureJobHelpers: h, Payload: EnableLaravelSchedulerPayload{SiteID: "site-1", ServerID: "server-1"}}
+			case FeatureQueue:
+				job = &EnableLaravelQueueJob{Deps: deps, FeatureJobHelpers: h, Payload: EnableLaravelQueuePayload{SiteID: "site-1", ServerID: "server-1"}}
+			case FeatureInertia:
+				job = &EnableLaravelInertiaJob{Deps: deps, FeatureJobHelpers: h, Payload: EnableLaravelInertiaPayload{SiteID: "site-1", ServerID: "server-1"}}
+			}
+			dispatcher.SetRunError(fmt.Errorf("offline"))
+			err := job.Handle(ctx)
+			require.Error(t, err)
+			job.Failed(ctx, err)
+			dispatcher.SetRunError(nil)
+			id := featureResourceID("site-1", feature)
+			dispatcher.SetResult("Check Worker Startup", &taskrunner.TaskResult{Output: fmt.Sprintf(`{"daemon_id":%q,"status":"RUNNING"}`, id)})
+			require.NoError(t, job.Handle(ctx))
+			calls := dispatcher.ExecutionCount()
+			require.NoError(t, job.Handle(ctx))
+			require.Equal(t, calls, dispatcher.ExecutionCount())
+			site, err := deps.Repos.Site().FindByID(ctx, "site-1")
+			require.NoError(t, err)
+			require.True(t, site.HasEnabledFeature(feature))
+		})
+	}
+}
+
+func TestRetrySchedulerChecksResourceOwnership(t *testing.T) {
+	ctx := context.Background()
+	deps, dispatcher, db := restartQueueJobFixture(t)
+	site, err := deps.Repos.Site().FindByID(ctx, "site-1")
+	require.NoError(t, err)
+	server, err := deps.ServerRepos.Server().FindByID(ctx, "server-1")
+	require.NoError(t, err)
+	enable := EnableLaravelSchedulerJob{Deps: deps, FeatureJobHelpers: FeatureJobHelpers{Deps: deps}}
+	cron, err := enable.createSchedulerCron(ctx, site, server)
+	require.NoError(t, err)
+	other := "other-site"
+	require.NoError(t, db.Model(&servermodels.Cron{}).Where("id = ?", cron.ID).Update("site_id", other).Error)
+	_, err = enable.createSchedulerCron(ctx, site, server)
+	require.ErrorContains(t, err, "does not belong to site")
+	require.NoError(t, deps.Repos.Site().UpdateLaravelFeatures(ctx, site.ID, func(s *sitemodels.Site) error {
+		s.AddEnabledFeature(sitemodels.EnabledFeature{Name: FeatureScheduler, CronID: &cron.ID})
+		return nil
+	}))
+	disable := DisableLaravelSchedulerJob{Deps: deps, FeatureJobHelpers: enable.FeatureJobHelpers, Payload: DisableLaravelSchedulerPayload{SiteID: site.ID, ServerID: server.ID}}
+	require.ErrorContains(t, disable.Handle(ctx), "does not belong to site")
+	require.Zero(t, dispatcher.ExecutionCount())
+	require.NoError(t, db.Model(&servermodels.Cron{}).Where("id = ?", cron.ID).Update("site_id", site.ID).Error)
+	dispatcher.SetRunError(fmt.Errorf("connection lost"))
+	err = disable.Handle(ctx)
+	require.ErrorContains(t, err, "uninstall Laravel scheduler")
+	disable.Failed(ctx, err)
+	require.NoError(t, db.Delete(cron).Error)
+	require.NoError(t, disable.Handle(ctx))
+	require.NoError(t, disable.Handle(ctx))
+}
+
+func TestInstallQueueHandlesIncompleteAndUnavailableStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, wantError string
+		exitCode                int
+	}{
+		{"missing worker", `{"daemon_id":"other","status":"RUNNING"}`, "did not appear", 0},
+		{"supervisor command failed", "", "check queue startup", 1},
+		{"second process still starting", `{"daemon_id":"queue-1","status":"RUNNING"}`, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			deps, dispatcher, db := restartQueueJobFixture(t)
+			createRestartQueue(t, db, "queue-1", false, false)
+			require.NoError(t, deps.Repos.Queue().UpdateFields(ctx, "queue-1", map[string]any{"numprocs": 2}))
+			dispatcher.SetResult("Check Worker Startup", &taskrunner.TaskResult{Output: tc.output, ExitCode: tc.exitCode})
+			j := InstallQueueJob{Deps: deps, Payload: InstallQueuePayload{QueueID: "queue-1", SiteID: "site-1"}}
+			err := j.Handle(ctx)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			q, err := deps.Repos.Queue().FindByID(ctx, "queue-1")
+			require.NoError(t, err)
+			require.Contains(t, *q.Info, "STARTING")
+			require.False(t, q.Running)
+		})
+	}
+	require.Equal(t, "NOT_FOUND", queueDaemonStatus(nil, 1).State)
+}

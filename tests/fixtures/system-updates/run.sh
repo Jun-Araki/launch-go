@@ -19,9 +19,11 @@ trap cleanup EXIT
 docker build --platform "$platform" --build-arg "UBUNTU_VERSION=$version" -t "$image" "$root/tests/fixtures/system-updates"
 docker run -d --name "$name" --platform "$platform" --privileged --cgroupns=private \
   --tmpfs /run --tmpfs /run/lock --tmpfs /tmp -v "$root:/workspace:ro" "$image" >/dev/null
+# Boot-time tmpfiles setup can still clean /tmp after the systemd socket appears.
 for attempt in $(seq 1 60); do
-  if docker exec "$name" test -d /run/systemd/system; then break; fi
+  if docker exec "$name" systemctl is-active --quiet multi-user.target; then break; fi
   sleep 1
 done
+docker exec "$name" systemctl is-active --quiet multi-user.target
 docker exec "$name" python3 -B /workspace/internal/modules/server/tasks/system_updates_test.py -v
 docker exec "$name" python3 -B /workspace/tests/fixtures/system-updates/check.py

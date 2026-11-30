@@ -335,12 +335,13 @@ func runReleaseScript(t *testing.T, root, script string) error {
 
 func TestDeploymentLogPlanFollowsConfiguredPhases(t *testing.T) {
 	registerReleaseTemplates(t)
-	_, site := releaseFixture(t)
+	site := &models.Site{Path: "/srv/shop", Type: sitetypes.SiteTypeStatic}
 	hook := "printf 'custom hook output\\n'"
 	site.HookBeforeUpdatingRepository, site.HookAfterUpdatingRepository = &hook, &hook
 	site.HookBeforeMakingCurrent, site.HookAfterMakingCurrent = &hook, &hook
-	opts := DeployOptions{Site: site, RepositoryURL: "https://example.com/shop.git", ReleaseTimestamp: candidateRelease}
+	opts := DeployOptions{Site: site, Deployment: &models.Deployment{}, RepositoryURL: "https://example.com/shop.git", ReleaseTimestamp: candidateRelease}
 	for _, zero := range []bool{false, true} {
+		site.ZeroDowntimeDeployment = zero
 		for _, installed := range []bool{false, true} {
 			site.InstalledAt = nil
 			if installed {

@@ -182,6 +182,8 @@ func (m *Module) registerFileRoutes(router gofiber.Router, handler *handlers.Fil
 	router.Put("/:id/files/:file", middleware.Can("site.file.update"), handler.UpdateFile)
 	router.Patch("/:id/files/:file", middleware.Can("site.file.update"), handler.UpdateFile)
 	router.Get("/:id/logs", handler.ListLogs)
+	router.Get("/:id/logs/laravel", fiberutil.Handler(handler.ReadLaravelLog))
+	router.Delete("/:id/logs/laravel/:file", middleware.Can("site.log.clear"), fiberutil.Handler(handler.ClearLaravelLog))
 }
 
 // registerFeatureRoutes registers Laravel feature management routes.

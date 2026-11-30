@@ -332,3 +332,76 @@ func runReleaseScript(t *testing.T, root, script string) error {
 	require.NoError(t, ctx.Err(), "script exceeded timeout")
 	return err
 }
+
+func TestDeploymentLogHeadingsFollowConfiguredWork(t *testing.T) {
+	registerReleaseTemplates(t)
+	version := sitetypes.PhpVersion84
+	site := &models.Site{Path: "/srv/shop", Type: sitetypes.SiteTypeLaravel, PhpVersion: &version, SharedFiles: []string{".env"}}
+	hook := "printf 'custom hook output\\n'"
+	site.HookBeforeUpdatingRepository, site.HookAfterUpdatingRepository = &hook, &hook
+	site.HookBeforeMakingCurrent, site.HookAfterMakingCurrent = &hook, &hook
+	opts := DeployOptions{Site: site, Deployment: &models.Deployment{}, RepositoryURL: "https://example.com/shop.git", ReleaseTimestamp: candidateRelease}
+	for _, zero := range []bool{false, true} {
+		site.ZeroDowntimeDeployment = zero
+		for _, installed := range []bool{false, true} {
+			site.InstalledAt = nil
+			if installed {
+				now := time.Now()
+				site.InstalledAt = &now
+			}
+			build := buildStandardScript
+			if zero {
+				build = buildZeroDowntimeScript
+			}
+			script := build(opts)
+			steps := []string{"Prepare release"}
+			if installed || zero {
+				steps = append(steps, "Before repository update")
+			}
+			steps = append(steps, "Update repository", "After repository update")
+			if !installed {
+				steps = append(steps, "Prepare Laravel environment")
+			}
+			if zero {
+				steps = append(steps, "Configure release", "Before activation", "Activate release")
+			}
+			steps = append(steps, "Refresh PHP runtime")
+			if zero {
+				steps = append(steps, "After activation", "Clean up old releases")
+			}
+			var headings []string
+			for _, line := range strings.Split(script, "\n") {
+				if heading, ok := strings.CutPrefix(line, "echo '** "); ok {
+					headings = append(headings, strings.TrimSuffix(heading, " **'"))
+				}
+			}
+			require.Equal(t, steps, headings)
+		}
+	}
+}
+
+func TestDeploymentLogStopsAtFailingHook(t *testing.T) {
+	registerReleaseTemplates(t)
+	now := time.Now()
+	hook := "echo '** Custom validation **'\nprintf 'Checking %s\\n' \"$PHP_BINARY\"\nexit 23"
+	site := &models.Site{Path: t.TempDir(), Type: sitetypes.SiteTypeStatic, HookBeforeUpdatingRepository: &hook}
+	site.InstalledAt = &now
+	script := buildStandardScript(DeployOptions{Site: site, Deployment: &models.Deployment{}, RepositoryURL: "https://example.com/shop.git"})
+	out, err := exec.Command("bash", "-c", script).CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 23, exit.ExitCode())
+	require.Contains(t, string(out), "** Before repository update **\n")
+	require.Contains(t, string(out), "** Custom validation **\nChecking "+site.GetPhpBinary()+"\n")
+	require.NotContains(t, string(out), "** Update repository **")
+	require.NotContains(t, string(out), "Done!")
+}
+
+func TestStaticDeploymentWithoutSharedPathsOmitsInactiveHeadings(t *testing.T) {
+	registerReleaseTemplates(t)
+	site := &models.Site{Path: t.TempDir(), Type: sitetypes.SiteTypeStatic, ZeroDowntimeDeployment: true}
+	script := buildZeroDowntimeScript(DeployOptions{Site: site, ReleaseTimestamp: candidateRelease})
+	require.NotContains(t, script, "** Configure release **")
+	require.NotContains(t, script, "** Refresh PHP runtime **")
+	require.Contains(t, script, "Static site: no PHP runtime refresh required.")
+}

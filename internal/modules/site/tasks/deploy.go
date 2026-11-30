@@ -556,7 +556,7 @@ func buildStandardScript(opts DeployOptions) string {
 
 	scriptBuilder.WriteString("#!/bin/bash\n")
 	scriptBuilder.WriteString(templates.ShellDefaultsLenient())
-	scriptBuilder.WriteString("\n\n")
+	scriptBuilder.WriteString("\n\necho '** Prepare release **'\n")
 
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/shell_variables.sh", struct {
 		PHPBinary string
@@ -569,16 +569,19 @@ func buildStandardScript(opts DeployOptions) string {
 	scriptBuilder.WriteString("\n")
 
 	if site.InstalledAt != nil && site.HookBeforeUpdatingRepository != nil && *site.HookBeforeUpdatingRepository != "" {
+		scriptBuilder.WriteString("echo '** Before repository update **'\n")
 		scriptBuilder.WriteString("echo \"Running hook before updating repository\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd %s\n", repoDir))
 		scriptBuilder.WriteString(*site.HookBeforeUpdatingRepository + "\n\n")
 	}
 
 	if opts.RepositoryURL != "" {
+		scriptBuilder.WriteString("echo '** Update repository **'\n")
 		scriptBuilder.WriteString(renderUpdateRepository(opts, repoDir, ""))
 		scriptBuilder.WriteString("\n")
 
 		if site.HookAfterUpdatingRepository != nil && *site.HookAfterUpdatingRepository != "" {
+			scriptBuilder.WriteString("echo '** After repository update **'\n")
 			scriptBuilder.WriteString("echo \"Running hook after updating repository\"\n")
 			scriptBuilder.WriteString(fmt.Sprintf("cd %s\n", repoDir))
 			scriptBuilder.WriteString(*site.HookAfterUpdatingRepository + "\n\n")
@@ -621,7 +624,7 @@ func buildZeroDowntimeScript(opts DeployOptions) string {
 
 	scriptBuilder.WriteString("#!/bin/bash\n")
 	scriptBuilder.WriteString(templates.ShellDefaultsLenient())
-	scriptBuilder.WriteString("\n\n")
+	scriptBuilder.WriteString("\n\necho '** Prepare release **'\n")
 
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/shell_variables.sh", struct {
 		PHPBinary string
@@ -647,16 +650,19 @@ fi
 	scriptBuilder.WriteString("\n")
 
 	if site.HookBeforeUpdatingRepository != nil && *site.HookBeforeUpdatingRepository != "" {
+		scriptBuilder.WriteString("echo '** Before repository update **'\n")
 		scriptBuilder.WriteString("echo \"Running hook before updating repository\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 		scriptBuilder.WriteString(*site.HookBeforeUpdatingRepository + "\n\n")
 	}
 
 	if opts.RepositoryURL != "" {
+		scriptBuilder.WriteString("echo '** Update repository **'\n")
 		scriptBuilder.WriteString(renderUpdateRepository(opts, repoDir, releaseDir))
 		scriptBuilder.WriteString("\n")
 
 		if site.HookAfterUpdatingRepository != nil && *site.HookAfterUpdatingRepository != "" {
+			scriptBuilder.WriteString("echo '** After repository update **'\n")
 			scriptBuilder.WriteString("echo \"Running hook after updating repository\"\n")
 			scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 			scriptBuilder.WriteString(*site.HookAfterUpdatingRepository + "\n\n")
@@ -668,6 +674,9 @@ fi
 		scriptBuilder.WriteString("\n")
 	}
 
+	if len(site.SharedDirectories)+len(site.SharedFiles)+len(site.WriteableDirectories) > 0 {
+		scriptBuilder.WriteString("echo '** Configure release **'\n")
+	}
 	scriptBuilder.WriteString("# Link shared directories\n")
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/link_shared_directories.sh", struct {
 		SharedDirectories []string
@@ -705,11 +714,13 @@ fi
 	scriptBuilder.WriteString("\n")
 
 	if site.HookBeforeMakingCurrent != nil && *site.HookBeforeMakingCurrent != "" {
+		scriptBuilder.WriteString("echo '** Before activation **'\n")
 		scriptBuilder.WriteString("echo \"Running hook before putting the site live\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 		scriptBuilder.WriteString(*site.HookBeforeMakingCurrent + "\n\n")
 	}
 
+	scriptBuilder.WriteString("echo '** Activate release **'\n")
 	scriptBuilder.WriteString("# Make deployment current\n")
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/make_deployment_current.sh", struct {
 		SitePath         string
@@ -725,12 +736,14 @@ fi
 	scriptBuilder.WriteString("\n")
 
 	if site.HookAfterMakingCurrent != nil && *site.HookAfterMakingCurrent != "" {
+		scriptBuilder.WriteString("echo '** After activation **'\n")
 		scriptBuilder.WriteString("echo \"Running hook after putting the site live\"\n")
 		scriptBuilder.WriteString(fmt.Sprintf("cd -- '%s'\n", escapeShellPath(releaseDir)))
 		scriptBuilder.WriteString(*site.HookAfterMakingCurrent + "\n\n")
 	}
 
 	// Pruning must never run before the new release and its hooks succeed.
+	scriptBuilder.WriteString("echo '** Clean up old releases **'\n")
 	scriptBuilder.WriteString("# Cleanup old releases\n")
 	scriptBuilder.WriteString(templates.MustRender("site", "deployment/cleanup_old_releases.sh", struct {
 		LatestDeploymentTimestamp string

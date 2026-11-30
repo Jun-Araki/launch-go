@@ -1,3 +1,4 @@
+echo '** Prepare Laravel environment **'
 cd {{ .SitePath }}
 
 ENV_PATH="{{ if .ZeroDowntimeDeployment }}{{ .SharedDirectory }}{{ else }}{{ .RepositoryDirectory }}{{ end }}/.env"

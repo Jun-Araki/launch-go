@@ -151,6 +151,7 @@ func buildComposeDeployScript(cfg ComposeDeployConfig) string {
 	var b strings.Builder
 	b.WriteString("#!/usr/bin/env bash\n")
 	b.WriteString("set -euo pipefail\n\n")
+	b.WriteString("echo '** Prepare deployment **'\n")
 	b.WriteString(isolatedCredentialsScript)
 
 	fmt.Fprintf(&b, "DEPLOY_ID=%q\n", cfg.DeploymentID)
@@ -163,6 +164,7 @@ func buildComposeDeployScript(cfg ComposeDeployConfig) string {
 	b.WriteString("echo \"::LAUNCH::deploy_step::resolving_source\"\n")
 
 	if cfg.RecreateOnly {
+		b.WriteString("echo '** Load existing Compose file **'\n")
 		b.WriteString("cd \"${STACK_DIR}\"\n")
 		composeFile := cfg.ComposeFilePath
 		if composeFile == "" {
@@ -176,6 +178,7 @@ func buildComposeDeployScript(cfg ComposeDeployConfig) string {
 		// variables from being expanded by us — they belong to docker
 		// compose's own variable substitution.
 		b.WriteString(`echo "::LAUNCH::deploy_step::writing_compose"
+echo '** Write Compose file **'
 cd "${STACK_DIR}"
 cat > docker-compose.yml <<'LAUNCH_COMPOSE_EOF'
 `)
@@ -191,6 +194,7 @@ cat > docker-compose.yml <<'LAUNCH_COMPOSE_EOF'
 		// under _build so concurrent deploys can't race; on success we
 		// rsync the working tree to STACK_DIR for stable file paths.
 		fmt.Fprintf(&b, `echo "::LAUNCH::deploy_step::cloning_repository"
+echo '** Clone repository **'
 BUILD_DIR="${STACK_DIR}/_build/${DEPLOY_ID}"
 mkdir -p "${BUILD_DIR}"
 git clone --depth 1 --branch %q %q "${BUILD_DIR}"
@@ -224,6 +228,7 @@ fi
 	// it; the download is ~5MB and idempotent across deploys.
 	if len(cfg.ServiceImages) > 0 {
 		b.WriteString(`echo "::LAUNCH::deploy_step::rewriting_compose_for_gha"
+echo '** Set service images **'
 if ! command -v yq >/dev/null 2>&1; then
   echo "Installing yq for compose image rewriting"
   sudo curl -fsSL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq
@@ -259,6 +264,7 @@ fi
 	// to the compose file like docker compose expects.
 	if cfg.EnvFile != "" {
 		b.WriteString(`echo "::LAUNCH::deploy_step::writing_env_file"
+echo '** Write environment file **'
 cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 `)
 		b.WriteString(cfg.EnvFile)
@@ -271,7 +277,7 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 		// previously-set environment doesn't silently linger on the
 		// host after the user clears the Environment tab. `rm -f`
 		// tolerates the "no such file" case for first deploys.
-		b.WriteString("rm -f .env\n")
+		b.WriteString("echo '** Clear environment file **'\nrm -f .env\n")
 	}
 
 	// Materialize type=file volume rows to `${STACK_DIR}/files/`. We
@@ -287,7 +293,7 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 	// that happens to repeat the tag are still possible but vastly
 	// less likely than a single shared sentinel.
 	if len(cfg.FileMounts) > 0 {
-		b.WriteString("\necho \"::LAUNCH::deploy_step::writing_files\"\n")
+		b.WriteString("\necho \"::LAUNCH::deploy_step::writing_files\"\necho '** Write mounted files **'\n")
 		// Resolve `files/` against PWD — same logic the .env block
 		// uses, so raw-YAML deploys land at ${STACK_DIR}/files/ and
 		// git deploys land at ${BUILD_DIR}/files/. The compose YAML's
@@ -327,7 +333,8 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 		// on-host images and recreates only services whose config (env)
 		// changed — applying the refreshed .env written above with no
 		// rebuild.
-		b.WriteString(`docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
+		b.WriteString(`echo '** Start Compose services **'
+docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
   -f "${COMPOSE_FILE_PATH}" \
   up -d --remove-orphans
 `)
@@ -335,9 +342,10 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 		// Single-line invocation so the user's command goes through
 		// the shell exactly as written. They're responsible for any
 		// quoting / escaping — same trust model dokploy applies.
-		fmt.Fprintf(&b, "docker %s\n", cfg.RunCommand)
+		fmt.Fprintf(&b, "echo '** Run custom deployment command **'\ndocker %s\n", cfg.RunCommand)
 	default:
-		b.WriteString(`docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
+		b.WriteString(`echo '** Start Compose services **'
+docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
   -f "${COMPOSE_FILE_PATH}" \
   up -d --remove-orphans
 `)

@@ -119,3 +119,23 @@ func TestBuildComposeDeployScript_MultipleRegistryLogins(t *testing.T) {
 	mustContain(t, files["docker-config"], "ghcr.io")
 	mustContain(t, files["docker-config"], "https://index.docker.io/v1/")
 }
+
+func TestComposeCustomDeployHeadings(t *testing.T) {
+	script := buildComposeDeployScript(ComposeDeployConfig{
+		RawYAML:       "services: {}",
+		ServiceImages: map[string]string{"web": "example/shop"},
+		EnvFile:       "APP_ENV=production",
+		FileMounts:    []ComposeFileMount{{RelativePath: "app.conf", Content: "example"}},
+		RunCommand:    "compose config --quiet",
+	})
+	remainder := script
+	for _, title := range []string{"Prepare deployment", "Write Compose file", "Set service images", "Write environment file", "Write mounted files", "Run custom deployment command"} {
+		_, next, ok := strings.Cut(remainder, "echo '** "+title+" **'")
+		if !ok {
+			t.Fatalf("missing or out-of-order heading %q", title)
+		}
+		remainder = next
+	}
+	mustContain(t, remainder, "docker compose config --quiet")
+	mustNotContain(t, script, "** Start Compose services **")
+}

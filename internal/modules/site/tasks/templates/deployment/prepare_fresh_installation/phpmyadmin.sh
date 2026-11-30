@@ -1,3 +1,4 @@
+echo '** Install phpMyAdmin **'
 cd {{ .SitePath }}
 
 echo "Downloading phpMyAdmin {{ .Version }}..."

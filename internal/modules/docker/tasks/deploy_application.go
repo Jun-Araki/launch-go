@@ -147,6 +147,7 @@ func buildDeployScript(cfg DeployConfig) string {
 
 	b.WriteString("#!/usr/bin/env bash\n")
 	b.WriteString("set -euo pipefail\n\n")
+	b.WriteString("echo '** Prepare deployment **'\n")
 	b.WriteString(isolatedCredentialsScript)
 
 	fmt.Fprintf(&b, "DEPLOY_ID=%q\n", cfg.DeploymentID)
@@ -171,6 +172,7 @@ func buildDeployScript(cfg DeployConfig) string {
 		// using — that's the literal "what's deployed right now" we want
 		// to re-run. Fall back to the latest deployment's image_ref
 		// (passed as cfg.Image) only when there's no container to read.
+		b.WriteString("echo '** Check local image **'\n")
 		fmt.Fprintf(&b, "DOCKER_IMAGE=%q\n", cfg.Image)
 		b.WriteString(`EXISTING_IMAGE="$(docker inspect --format '{{.Config.Image}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
 if [ -n "${EXISTING_IMAGE}" ]; then
@@ -205,6 +207,7 @@ fi
 	b.WriteString(`
 echo "::LAUNCH::deploy_step::stopping_old_container"
 if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+  echo '** Stop previous container **'
   docker stop "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   docker rm   "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 fi
@@ -227,6 +230,7 @@ fi
 # umask 077 in the subshell forces 0600 on creation -- chmod-after-
 # write leaves a tiny race window. The heredoc delimiter is single-
 # quoted so $ inside values is NOT shell-expanded.
+echo '** Prepare container environment **'
 mkdir -p /run/launch
 chmod 700 /run/launch
 ENV_FILE="/run/launch/${DEPLOY_ID}.env"
@@ -270,6 +274,7 @@ trap 'rm -f "${ENV_FILE:-}" 2>/dev/null || true' EXIT
 )
 
 echo "::LAUNCH::deploy_step::starting_container"
+echo '** Start container **'
 # --network launch-network so Traefik can reach the container by DNS name.
 # The network is provisioned during docker server setup (see
 # internal/modules/server/tasks/docker_constants.go).
@@ -354,7 +359,7 @@ echo "::LAUNCH::deploy_step::done"
 // buildImageStanza handles source_type=image: optionally login to a
 // private registry, pull a pre-built image, logout. No build step.
 func buildImageStanza(cfg DeployConfig) string {
-	return fmt.Sprintf("\necho \"::LAUNCH::deploy_step::pulling_image\"\nDOCKER_IMAGE=%q\ndocker pull \"${DOCKER_IMAGE}\"\n", cfg.Image)
+	return fmt.Sprintf("\necho \"::LAUNCH::deploy_step::pulling_image\"\necho '** Pull image **'\nDOCKER_IMAGE=%q\ndocker pull \"${DOCKER_IMAGE}\"\n", cfg.Image)
 }
 
 func renderBuildSecretsPrelude(b *strings.Builder, cfg DeployConfig) {
@@ -455,12 +460,14 @@ func buildGitStanza(cfg DeployConfig) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `
 echo "::LAUNCH::deploy_step::cloning_repository"
+echo '** Clone repository **'
 mkdir -p "${BUILD_DIR}"
 git clone --depth 1 --branch %q %q "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 git submodule update --init --recursive
 
 echo "::LAUNCH::deploy_step::building_image"
+echo '** Build image **'
 DOCKER_IMAGE="launch/${PROJECT_SLUG}-${APP_SLUG}:${DEPLOY_ID}"
 BUILD_TYPE=%q
 DOCKERFILE_PATH=%q
@@ -515,6 +522,7 @@ func buildDockerfileStanza(cfg DeployConfig) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `
 echo "::LAUNCH::deploy_step::writing_dockerfile"
+echo '** Write Dockerfile **'
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 cat > Dockerfile <<'LAUNCH_DOCKERFILE_EOF'
@@ -522,6 +530,7 @@ cat > Dockerfile <<'LAUNCH_DOCKERFILE_EOF'
 LAUNCH_DOCKERFILE_EOF
 
 echo "::LAUNCH::deploy_step::building_image"
+echo '** Build image **'
 DOCKER_IMAGE="launch/${PROJECT_SLUG}-${APP_SLUG}:${DEPLOY_ID}"
 `, cfg.DockerfileContents)
 	renderBuildSecretsPrelude(&b, cfg)

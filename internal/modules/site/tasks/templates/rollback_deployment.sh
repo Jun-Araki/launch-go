@@ -1,5 +1,6 @@
 {{ shellDefaults }}
 
+echo '** Validate rollback release **'
 echo "Rolling back to previous release..."
 
 # Inventory can become stale before this task acquires the deployment lock.
@@ -27,6 +28,7 @@ if [ "$CURRENT_REAL" = "$TARGET_REAL" ]; then
     exit 1
 fi
 
+echo '** Activate previous release **'
 {{ template "deployment/make_deployment_current.sh" . }}
 
 echo 'Current release updated.'

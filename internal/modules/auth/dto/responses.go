@@ -42,14 +42,16 @@ type UserResponse struct {
 
 // TeamResponse represents the team data in responses
 type TeamResponse struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	UserID       string `json:"user_id"`
-	PersonalTeam bool   `json:"personal_team"`
-	ImageURL     string `json:"image_url"`
-	IsSubscribed bool   `json:"is_subscribed"`
-	IsOwner      bool   `json:"is_owner"`
-	CreatedAt    string `json:"created_at"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	UserID       string  `json:"user_id"`
+	PersonalTeam bool    `json:"personal_team"`
+	ImageURL     string  `json:"image_url"`
+	ImagePath    *string `json:"image_path"`
+	HasLogo      bool    `json:"has_logo"`
+	IsSubscribed bool    `json:"is_subscribed"`
+	IsOwner      bool    `json:"is_owner"`
+	CreatedAt    string  `json:"created_at"`
 }
 
 // TeamDetailResponse represents a detailed team response with members and permissions
@@ -199,6 +201,8 @@ func ToTeamResponseForUser(team models.Team, userID string) TeamResponse {
 		UserID:       team.UserID,
 		PersonalTeam: team.PersonalTeam,
 		ImageURL:     team.ImageURL(),
+		ImagePath:    team.ImagePath,
+		HasLogo:      len(team.LogoData) > 0 || (team.ImagePath != nil && *team.ImagePath != ""),
 		IsSubscribed: false,
 		IsOwner:      userID != "" && team.UserID == userID,
 		CreatedAt:    pkgdto.FormatTimeOrEmpty(team.CreatedAt),

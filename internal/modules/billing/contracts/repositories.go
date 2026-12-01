@@ -14,6 +14,7 @@ import (
 type SubscriptionRepository interface {
 	Create(ctx context.Context, subscription *models.Subscription) error
 	FindByID(ctx context.Context, id string) (*models.Subscription, error)
+	FindByIDAndTeam(ctx context.Context, id, teamID string) (*models.Subscription, error)
 	FindByProviderSubscriptionID(ctx context.Context, providerSubscriptionID string) (*models.Subscription, error)
 	FindByTeam(ctx context.Context, teamID string) ([]models.Subscription, error)
 	FindActiveByTeam(ctx context.Context, teamID string) (*models.Subscription, error)

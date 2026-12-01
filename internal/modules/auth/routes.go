@@ -142,6 +142,10 @@ func (m *Module) registerTeamRoutes(router fiber.Router, handler *handlers.Handl
 	router.Put("/:teamId", middleware.TeamOwner(adapter), fiberutil.Validate(handler.Team.UpdateTeam))
 	router.Delete("/:teamId", middleware.TeamOwner(adapter), fiberutil.Validate(handler.Team.DeleteTeam))
 
+	// Logos use the same owner-only authorization as organisation details.
+	router.Post("/:teamId/logo", middleware.TeamOwner(adapter), handler.Team.UploadLogo)
+	router.Delete("/:teamId/logo", middleware.TeamOwner(adapter), handler.Team.RemoveLogo)
+
 	// Team switching
 	router.Post("/:teamId/switch", handler.Team.SwitchTeamByID)
 

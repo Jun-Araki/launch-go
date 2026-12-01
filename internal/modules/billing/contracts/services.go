@@ -21,9 +21,9 @@ type BillingService interface {
 	// Subscription operations
 	GetSubscriptions(ctx context.Context, teamID string) ([]models.Subscription, error)
 	GetActiveSubscription(ctx context.Context, teamID string) (*models.Subscription, error)
-	GetSubscriptionByID(ctx context.Context, id string) (*models.Subscription, error)
-	CancelSubscription(ctx context.Context, subscriptionID string) error
-	ResumeSubscription(ctx context.Context, subscriptionID string) error
+	GetSubscriptionByID(ctx context.Context, teamID, id string) (*models.Subscription, error)
+	CancelSubscription(ctx context.Context, teamID, subscriptionID string) error
+	ResumeSubscription(ctx context.Context, teamID, subscriptionID string) error
 
 	// Order operations
 	GetOrders(ctx context.Context, teamID string) ([]models.Order, error)

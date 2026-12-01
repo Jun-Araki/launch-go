@@ -2,9 +2,11 @@ package services
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/rs/zerolog"
+	"gorm.io/gorm"
 
 	"github.com/kkz6/launch-go/internal/modules/billing/dto"
 	"github.com/kkz6/launch-go/internal/modules/billing/models"
@@ -115,16 +117,20 @@ func (s *BillingService) GetActiveSubscription(ctx context.Context, teamID strin
 	return s.repos.Subscription().FindActiveByTeam(ctx, teamID)
 }
 
-// GetSubscriptionByID returns a subscription by ID
-func (s *BillingService) GetSubscriptionByID(ctx context.Context, id string) (*models.Subscription, error) {
-	return s.repos.Subscription().FindByID(ctx, id)
+// GetSubscriptionByID returns a subscription belonging to the authenticated team.
+func (s *BillingService) GetSubscriptionByID(ctx context.Context, teamID, id string) (*models.Subscription, error) {
+	subscription, err := s.repos.Subscription().FindByIDAndTeam(ctx, id, teamID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrSubscriptionNotFound
+	}
+	return subscription, err
 }
 
 // CancelSubscription cancels a subscription
-func (s *BillingService) CancelSubscription(ctx context.Context, subscriptionID string) error {
-	subscription, err := s.repos.Subscription().FindByID(ctx, subscriptionID)
+func (s *BillingService) CancelSubscription(ctx context.Context, teamID, subscriptionID string) error {
+	subscription, err := s.GetSubscriptionByID(ctx, teamID, subscriptionID)
 	if err != nil {
-		return ErrSubscriptionNotFound
+		return err
 	}
 
 	if subscription.Status == billingtypes.SubscriptionStatusCancelled {
@@ -142,10 +148,10 @@ func (s *BillingService) CancelSubscription(ctx context.Context, subscriptionID 
 }
 
 // ResumeSubscription resumes a cancelled subscription
-func (s *BillingService) ResumeSubscription(ctx context.Context, subscriptionID string) error {
-	subscription, err := s.repos.Subscription().FindByID(ctx, subscriptionID)
+func (s *BillingService) ResumeSubscription(ctx context.Context, teamID, subscriptionID string) error {
+	subscription, err := s.GetSubscriptionByID(ctx, teamID, subscriptionID)
 	if err != nil {
-		return ErrSubscriptionNotFound
+		return err
 	}
 
 	if subscription.Status != billingtypes.SubscriptionStatusCancelled {

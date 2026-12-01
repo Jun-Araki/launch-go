@@ -26,11 +26,11 @@ func (m *Module) registerBillingRoutes(router fiber.Router, authMiddleware fiber
 		billing.Get("/", fiberutil.Handler(handler.Index))
 		billing.Get("/plans", handler.GetPlans)
 		billing.Post("/generate-checkout-url", middleware.Can("billing.update"), fiberutil.Bind(handler.GenerateCheckoutURL))
-		billing.Post("/cancel-subscription", middleware.Can("billing.update"), fiberutil.Validate(handler.CancelSubscription))
-		billing.Post("/resume-subscription", middleware.Can("billing.update"), fiberutil.Validate(handler.ResumeSubscription))
+		billing.Post("/cancel-subscription", middleware.Can("billing.update"), fiberutil.Bind(handler.CancelSubscription))
+		billing.Post("/resume-subscription", middleware.Can("billing.update"), fiberutil.Bind(handler.ResumeSubscription))
 
 		billing.Get("/subscriptions", fiberutil.Handler(handler.GetSubscriptions))
-		billing.Get("/subscriptions/:id", handler.GetSubscription)
+		billing.Get("/subscriptions/:id", fiberutil.Handler(handler.GetSubscription))
 		billing.Get("/orders", fiberutil.Handler(handler.GetOrders))
 		billing.Get("/options", fiberutil.Handler(handler.GetSubscriptionOptions))
 	}

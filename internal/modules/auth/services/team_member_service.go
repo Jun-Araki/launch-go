@@ -42,6 +42,10 @@ func (s *TeamMemberService) SetMembershipCache(c *launchcache.TeamMembershipCach
 
 // NewTeamMemberService creates a new TeamMemberService instance
 func NewTeamMemberService(repos contracts.RepositoryRegistry, cfg *config.Config, emailSender channels.EmailSender, logger *zerolog.Logger) *TeamMemberService {
+	if logger == nil {
+		fallback := zerolog.Nop()
+		logger = &fallback
+	}
 	return &TeamMemberService{repos: repos, config: cfg, emailSender: emailSender, logger: logger}
 }
 

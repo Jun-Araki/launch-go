@@ -40,6 +40,21 @@ func (r *SubscriptionRepository) FindByID(ctx context.Context, id string) (*mode
 	return &subscription, nil
 }
 
+// FindByIDAndTeam restricts subscription access to the team's supported billing identities.
+func (r *SubscriptionRepository) FindByIDAndTeam(ctx context.Context, id, teamID string) (*models.Subscription, error) {
+	if teamID == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var subscription models.Subscription
+	err := r.DB.WithContext(ctx).
+		Where("id = ? AND billable_id = ? AND billable_type IN ?", id, teamID, models.TeamBillableTypes()).
+		First(&subscription).Error
+	if err != nil {
+		return nil, err
+	}
+	return &subscription, nil
+}
+
 // FindByProviderSubscriptionID finds a subscription by provider subscription ID
 func (r *SubscriptionRepository) FindByProviderSubscriptionID(ctx context.Context, providerSubscriptionID string) (*models.Subscription, error) {
 	var subscription models.Subscription

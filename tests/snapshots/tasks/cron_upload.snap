@@ -4,6 +4,17 @@ umask 077
 CRON_PATH='/etc/cron.d/backup-job'
 LOG_PATH='/home/launcher/.launch/cron-backup.log'
 RUN_USER='launcher'
+# A system or provider account may lack its Launch log home on a fresh host.
+# Only bootstrap the immediate child of / or /home. Create everything below
+# that boundary as the scheduled account.
+case "$LOG_PATH" in
+    /home/"$RUN_USER"/*) log_home="/home/$RUN_USER" ;;
+    /ubuntu/*) log_home=/ubuntu ;;
+    *) log_home='' ;;
+esac
+if [ -n "$log_home" ] && [ ! -e "$log_home" ] && [ ! -L "$log_home" ]; then
+    install -d -m 750 -o "$RUN_USER" -- "$log_home"
+fi
 runuser -u "$RUN_USER" -- sh -ec '
     umask 077
     mkdir -p -- "$(dirname -- "$1")"

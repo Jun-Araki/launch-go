@@ -29,7 +29,18 @@ func UploadCron(config UploadCronConfig) *taskrunner.BaseTask {
 	var script strings.Builder
 	script.WriteString("#!/bin/bash\nset -euo pipefail\numask 077\n")
 	fmt.Fprintf(&script, "CRON_PATH=%s\nLOG_PATH=%s\nRUN_USER=%s\n", quote(config.Path), quote(config.LogPath), quote(config.User))
-	script.WriteString(`runuser -u "$RUN_USER" -- sh -ec '
+	script.WriteString(`# A system or provider account may lack its Launch log home on a fresh host.
+# Only bootstrap the immediate child of / or /home. Create everything below
+# that boundary as the scheduled account.
+case "$LOG_PATH" in
+    /home/"$RUN_USER"/*) log_home="/home/$RUN_USER" ;;
+    /ubuntu/*) log_home=/ubuntu ;;
+    *) log_home='' ;;
+esac
+if [ -n "$log_home" ] && [ ! -e "$log_home" ] && [ ! -L "$log_home" ]; then
+    install -d -m 750 -o "$RUN_USER" -- "$log_home"
+fi
+runuser -u "$RUN_USER" -- sh -ec '
     umask 077
     mkdir -p -- "$(dirname -- "$1")"
     : >> "$1"

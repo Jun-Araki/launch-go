@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math/rand"
 	"testing"
 )
 
@@ -25,6 +26,21 @@ func logoPNG(t *testing.T, width, height int) []byte {
 	var data bytes.Buffer
 	require.NoError(t, png.Encode(&data, img))
 	return data.Bytes()
+}
+
+func TestOrganisationLogoStorageBoundForIncompressibleRGBA(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 128, 128))
+	random := rand.New(rand.NewSource(1))
+	_, err := random.Read(img.Pix)
+	require.NoError(t, err)
+	var input bytes.Buffer
+	require.NoError(t, png.Encode(&input, img))
+	thumbnail, err := normalizedLogo(input.Bytes())
+	require.NoError(t, err)
+	require.Less(t, len(thumbnail), 96*1024)
+	decoded, err := png.Decode(bytes.NewReader(thumbnail))
+	require.NoError(t, err)
+	require.Equal(t, img.Bounds(), decoded.Bounds())
 }
 
 func TestOrganisationLogoNormalization(t *testing.T) {

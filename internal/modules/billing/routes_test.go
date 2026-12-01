@@ -111,10 +111,12 @@ func TestSubscriptionRoutesEnforceOrganisationScope(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- app.Listener(listener) }()
 	t.Cleanup(func() {
-		require.NoError(t, app.ShutdownWithTimeout(5*time.Second))
+		// Every request closes its connection. Closing the listener stops the
+		// server without resetting fasthttp's Done channel during SQL cleanup.
+		require.NoError(t, listener.Close())
 		require.NoError(t, <-done)
 	})
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	request := func(t *testing.T, user, team, method, path, body string) (int, string) {
 		t.Helper()
 		req, err := http.NewRequest(method, "http://"+listener.Addr().String()+path, strings.NewReader(body))

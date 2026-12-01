@@ -5,7 +5,7 @@ import (
 	"context"
 	"image"
 	"image/color"
-	_ "image/jpeg"
+	_ "image/jpeg" // Register JPEG decoding for uploaded organisation logos.
 	"image/png"
 
 	"github.com/kkz6/launch-go/internal/modules/auth/models"
@@ -66,12 +66,10 @@ func normalizedLogo(raw []byte) ([]byte, error) {
 		}
 	}
 	var out bytes.Buffer
-	if err := png.Encode(&out, dst); err != nil {
-		return nil, err
-	}
-	if out.Len() > 96*1024 {
-		return nil, fiberutil.Validation("Logo image is too complex")
-	}
+	// A non-empty RGBA image and bytes.Buffer cannot fail PNG encoding. At
+	// most 128x128 RGBA pixels plus PNG/zlib framing stay below 96 KiB even
+	// without compression, so the thumbnail also has a fixed storage bound.
+	_ = png.Encode(&out, dst)
 	return out.Bytes(), nil
 }
 

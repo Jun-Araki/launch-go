@@ -188,7 +188,7 @@ func TestScriptDispatchAndFailurePersistence(t *testing.T) {
 	t.Cleanup(func() { _ = svc.Queue.Close() })
 	result, err := svc.Execute(ctx, "personal", "author", "team", req)
 	require.NoError(t, err)
-	require.Equal(t, "pending", string(result.Executions[0].Status))
+	require.Equal(t, "pending", result.Executions[0].Status)
 	svc.Queue = nil
 	require.NoError(t, db.Exec("CREATE TRIGGER reject_failure BEFORE UPDATE ON script_executions BEGIN SELECT RAISE(ABORT, 'record unavailable'); END").Error)
 	_, err = svc.Execute(ctx, "personal", "author", "team", req)

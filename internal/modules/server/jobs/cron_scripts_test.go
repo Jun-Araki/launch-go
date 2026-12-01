@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/kkz6/launch-go/internal/database/serializers"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
@@ -47,6 +48,9 @@ func TestCronJobsUseRootPrivilegesForProviderLogin(t *testing.T) {
 			stored, err := deps.Repos.Cron().FindByID(context.Background(), cron.ID)
 			require.NoError(t, err)
 			require.True(t, stored.IsInstalled())
+			require.NoError(t, db.Model(&cron).Update("uninstallation_requested_at", time.Now()).Error)
+			require.NoError(t, install.Handle(context.Background()))
+			require.Equal(t, 1, fake.ExecutionCount())
 			require.Equal(t, cron.ScriptContent, stored.ScriptContent, "interpolation must not mutate the saved snapshot")
 			require.Contains(t, fake.LastExecution().Script, "Cron host")
 			uninstall := UninstallCronJob{Deps: deps, Payload: UninstallCronPayload{ServerID: server.ID, CronID: cron.ID}}

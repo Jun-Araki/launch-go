@@ -32,6 +32,7 @@ import (
 	"github.com/kkz6/launch-go/internal/pkg/broadcast"
 	"github.com/kkz6/launch-go/internal/pkg/dbtype"
 	pkgjobs "github.com/kkz6/launch-go/internal/pkg/jobs"
+	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 	basemodels "github.com/kkz6/launch-go/internal/pkg/models"
 	"github.com/kkz6/launch-go/internal/pkg/util"
 )
@@ -418,4 +419,32 @@ func TestDeleteServerJobSerializesConcurrentWorkloadInsertion(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Recreating a VM must run setup scripts again, even if the previous host finished them.
+func TestCloudCreationClearsPreviousProvisionSteps(t *testing.T) {
+	existing, db, _, _ := newDeleteTestJob(t, 200)
+	require.NoError(t, db.Exec(`UPDATE servers SET completed_provision_steps='["setup_script_1"]'`).Error)
+	existing.Deps.ProviderFactory = providers.NewFactory(sshkey.NewGeneratorWithBits(2048))
+	http.DefaultTransport = deleteRoundTripper(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Path {
+		case "/v2/account/keys":
+			body = `{"ssh_key":{"id":21,"fingerprint":"sample"}}`
+		case "/v2/droplets":
+			body = `{"droplet":{"id":42}}`
+		case "/v2/droplets/42":
+			body = `{"droplet":{"networks":{"v4":[{"type":"public","ip_address":"192.0.2.10"}]}}}`
+		default:
+			return nil, fmt.Errorf("unexpected provider request %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	job := CreateOnProviderJob{Deps: existing.Deps, Payload: CreateOnProviderPayload{ServerID: "server-a", TeamID: "team-a", ServerProviderID: "provider-a"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.ErrorContains(t, job.Handle(ctx), "queue client not available")
+	var host models.Server
+	require.NoError(t, db.First(&host, "id = ?", "server-a").Error)
+	require.Empty(t, host.CompletedProvisionSteps)
 }

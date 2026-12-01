@@ -95,3 +95,40 @@ func TestScriptExecutionStreamsWorkerUpdatesAndReconnects(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"completed","status":"finished","exit_code":0}`, string(completed))
 }
+
+func TestExecutionObserverStopsOnFailureOrRevocation(t *testing.T) {
+	for _, withOutput := range []bool{false, true} {
+		cursor := scriptExecutionCursor{}
+		execution := scriptmodels.ScriptExecution{Status: scriptmodels.ExecutionStatusRunning}
+		if withOutput {
+			output := "hello"
+			execution.Output = &output
+		}
+		require.False(t, cursor.sendUpdates(&execution, func(map[string]any) bool { return false }))
+		require.Zero(t, cursor.offset)
+		require.Empty(t, cursor.status)
+	}
+	for _, withGate := range []bool{false, true} {
+		endpoint, db := socketAuthFixture(t, "editor", withGate)
+		query := url.Values{"executionId": {"1"}}
+		observer := dialAuthenticatedSocket(t, endpoint+"/scripts/execute", query, nil)
+		_, message, err := observer.ReadMessage()
+		require.NoError(t, err)
+		require.Contains(t, string(message), `"type":"error"`)
+		if !withGate {
+			continue
+		}
+		require.NoError(t, db.Exec("CREATE TABLE scripts(id TEXT PRIMARY KEY,user_id TEXT,team_id TEXT)").Error)
+		require.NoError(t, db.Exec("INSERT INTO scripts VALUES ('visible','owner','team-1')").Error)
+		require.NoError(t, db.Exec("CREATE TABLE script_executions(id INTEGER PRIMARY KEY, script_id TEXT, server_id TEXT,status TEXT)").Error)
+		require.NoError(t, db.Exec("INSERT INTO script_executions VALUES (1,'visible','server-1','running')").Error)
+		observer = dialAuthenticatedSocket(t, endpoint+"/scripts/execute", query, nil)
+		_, message, err = observer.ReadMessage()
+		require.NoError(t, err)
+		require.Contains(t, string(message), `"started"`)
+		require.NoError(t, db.Exec("DELETE FROM scripts").Error)
+		_, message, err = observer.ReadMessage()
+		require.NoError(t, err)
+		require.Contains(t, string(message), "Execution not found")
+	}
+}

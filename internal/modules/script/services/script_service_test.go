@@ -7,17 +7,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"github.com/kkz6/launch-go/internal/config"
 	"github.com/kkz6/launch-go/internal/modules/script/dto"
 	"github.com/kkz6/launch-go/internal/modules/script/models"
 	"github.com/kkz6/launch-go/internal/modules/script/repositories"
 	serverrepos "github.com/kkz6/launch-go/internal/modules/server/repositories"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
+	"github.com/kkz6/launch-go/internal/pkg/queue"
 	"github.com/kkz6/launch-go/internal/pkg/service"
 )
 
@@ -145,4 +148,49 @@ func TestExecuteRollsBackBatchWhenARecordCannotBeCreated(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&models.ScriptExecution{}).Count(&count).Error)
 	require.Zero(t, count)
+}
+
+func TestScriptMutationAccessAndActiveExecution(t *testing.T) {
+	svc, db := scriptFixture(t)
+	ctx := context.Background()
+	_, err := svc.Create(ctx, "author", &dto.CreateScriptRequest{Name: "  ", Content: "echo ok"})
+	require.Error(t, err)
+	for _, raw := range []string{`[]`, `{"name":1}`} {
+		var request dto.UpdateScriptRequest
+		require.Error(t, json.Unmarshal([]byte(raw), &request))
+	}
+	other, blank := "other-team", " "
+	for _, req := range []*dto.UpdateScriptRequest{{TeamIDSet: true, TeamID: &other}, {Name: &blank}} {
+		_, err := svc.Update(ctx, "personal", "author", "team", req)
+		require.Error(t, err)
+	}
+	_, err = svc.Update(ctx, "team-script", "author", "team", &dto.UpdateScriptRequest{})
+	require.Error(t, err)
+	require.Error(t, svc.Delete(ctx, "team-script", "author", "team"))
+	_, err = svc.Execute(ctx, "personal", "author", "team", &dto.ExecuteScriptRequest{})
+	require.Error(t, err)
+	_, err = svc.GetExecution(ctx, 99, "author", "team")
+	require.Error(t, err)
+	execution := &models.ScriptExecution{ScriptID: "personal", ServerID: "server", Status: models.ExecutionStatusPending}
+	require.NoError(t, svc.Repos().Execution().Create(ctx, execution))
+	require.ErrorContains(t, svc.Delete(ctx, "personal", "author", "team"), "active executions")
+	require.NoError(t, db.Exec("UPDATE script_executions SET status='finished'").Error)
+	require.NoError(t, svc.Delete(ctx, "personal", "author", "team"))
+	require.NoError(t, db.Exec("DROP TABLE script_executions").Error)
+	require.Error(t, svc.Delete(ctx, "team-script", "someone", "team"))
+}
+
+func TestScriptDispatchAndFailurePersistence(t *testing.T) {
+	svc, db := scriptFixture(t)
+	ctx := context.Background()
+	req := &dto.ExecuteScriptRequest{ServerIDs: []string{"server"}}
+	svc.Queue = queue.NewClient(config.RedisConfig{Address: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = svc.Queue.Close() })
+	result, err := svc.Execute(ctx, "personal", "author", "team", req)
+	require.NoError(t, err)
+	require.Equal(t, "pending", string(result.Executions[0].Status))
+	svc.Queue = nil
+	require.NoError(t, db.Exec("CREATE TRIGGER reject_failure BEFORE UPDATE ON script_executions BEGIN SELECT RAISE(ABORT, 'record unavailable'); END").Error)
+	_, err = svc.Execute(ctx, "personal", "author", "team", req)
+	require.ErrorContains(t, err, "record dispatch failure")
 }

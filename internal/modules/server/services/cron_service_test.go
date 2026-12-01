@@ -179,3 +179,35 @@ func TestCronRejectsSitesOutsideTargetServerAndSitesBeingDeleted(t *testing.T) {
 	require.NoError(t, db.Model(&models.Cron{}).Count(&count).Error)
 	require.Zero(t, count)
 }
+
+func TestCronRejectsUnusableSourcesAndPreservesInstalledVersion(t *testing.T) {
+	svc, db, server := cronFixture(t)
+	attachTestQueue(t, svc)
+	ctx := context.Background()
+	cron, err := svc.CreateCronRaw(ctx, server.ID, server.TeamID, &dto.CreateCronRequest{Expression: "* * * * *", Command: "echo old"})
+	require.NoError(t, err)
+	require.NoError(t, svc.repos.Cron().MarkAsInstalled(ctx, cron.ID))
+	empty, invalid := "", "bad user"
+	for _, req := range []*dto.UpdateCronRequest{{ScriptContent: &empty}, {ScriptID: &empty}, {User: &invalid}} {
+		_, err = svc.UpdateCron(ctx, cron.ID, server.ID, server.TeamID, "owner", req)
+		require.Error(t, err)
+	}
+	local := models.Cron{User: "local"}
+	require.ErrorContains(t, validateCron(&local, &models.Server{}), "no local user")
+	require.NoError(t, db.Exec("DROP TABLE sites").Error)
+	_, err = svc.CreateCronRaw(ctx, server.ID, server.TeamID, &dto.CreateCronRequest{SiteID: &server.ID})
+	require.Error(t, err)
+	require.NoError(t, db.Exec("DROP TABLE scripts").Error)
+	_, err = svc.UpdateCron(ctx, cron.ID, server.ID, server.TeamID, "owner", &dto.UpdateCronRequest{ScriptID: &server.ID})
+	require.Error(t, err)
+	_, err = svc.snapshotProvisioningScripts(ctx, server.TeamID, "owner", []dto.ProvisioningScriptRequest{{ScriptID: server.ID}})
+	require.ErrorContains(t, err, "load setup script")
+	for _, action := range []string{"SELECT RAISE(IGNORE)", "SELECT RAISE(ABORT,'write failed')"} {
+		require.NoError(t, db.Exec("CREATE TRIGGER block_claim BEFORE UPDATE ON crons BEGIN "+action+"; END").Error)
+		_, err = svc.UpdateCron(ctx, cron.ID, server.ID, server.TeamID, "owner", &dto.UpdateCronRequest{})
+		require.Error(t, err)
+		require.Error(t, svc.DeleteCron(ctx, cron.ID, server.ID, server.TeamID, "owner"))
+		require.NoError(t, db.Exec("DROP TRIGGER block_claim").Error)
+	}
+	require.NoError(t, svc.DeleteCron(ctx, cron.ID, server.ID, server.TeamID, "owner"))
+}

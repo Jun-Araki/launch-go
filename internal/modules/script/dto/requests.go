@@ -32,12 +32,12 @@ type ExecuteScriptRequest struct {
 // Distinguish omitted team_id (leave sharing unchanged) from null (make personal).
 func (r *UpdateScriptRequest) UnmarshalJSON(data []byte) error {
 	type request UpdateScriptRequest
-	var decoded request
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	var decoded request
+	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	*r = UpdateScriptRequest(decoded)

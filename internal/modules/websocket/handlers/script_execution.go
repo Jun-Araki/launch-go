@@ -22,7 +22,14 @@ func NewScriptExecutionHandler(base Base) *ScriptExecutionHandler {
 
 func (h *ScriptExecutionHandler) Handler() fiber.Handler {
 	return websocket.New(func(c *websocket.Conn) {
-		defer c.Close()
+		var disconnected chan struct{}
+		defer func() {
+			_ = c.Close()
+			// Fiber recycles the connection wrapper when this handler returns.
+			if disconnected != nil {
+				<-disconnected
+			}
+		}()
 		executionID, err := strconv.ParseUint(c.Query("executionId"), 10, 64)
 		if err != nil || executionID == 0 {
 			h.sendError(c, "Invalid executionId")
@@ -43,7 +50,7 @@ func (h *ScriptExecutionHandler) Handler() fiber.Handler {
 			return
 		}
 		// One reader notices disconnected observers even when the script is quiet.
-		disconnected := make(chan struct{})
+		disconnected = make(chan struct{})
 		go func() {
 			defer close(disconnected)
 			for {
@@ -54,35 +61,12 @@ func (h *ScriptExecutionHandler) Handler() fiber.Handler {
 		}()
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
-		offset := 0
-		var lastStatus scriptmodels.ExecutionStatus
+		var cursor scriptExecutionCursor
 		send := func(message map[string]any) bool {
 			_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			return h.SendJSON(c, message) == nil
 		}
-		for {
-			if execution.Output != nil && len(*execution.Output) > offset {
-				// Output is always enveloped: JSON printed by a shell is data, never a
-				// protocol message (even if it contains type:"completed").
-				if !send(map[string]any{"type": "output", "output": (*execution.Output)[offset:]}) {
-					return
-				}
-				offset = len(*execution.Output)
-			}
-			if execution.IsComplete() {
-				send(map[string]any{"type": "completed", "status": string(execution.Status), "exit_code": execution.ExitCode})
-				return
-			}
-			if lastStatus != execution.Status {
-				kind := "pending"
-				if execution.Status == scriptmodels.ExecutionStatusRunning {
-					kind = "started"
-				}
-				if !send(map[string]any{"type": kind, "status": string(execution.Status)}) {
-					return
-				}
-				lastStatus = execution.Status
-			}
+		for cursor.sendUpdates(execution, send) {
 			select {
 			case <-disconnected:
 				return
@@ -97,6 +81,36 @@ func (h *ScriptExecutionHandler) Handler() fiber.Handler {
 			}
 		}
 	})
+}
+
+// Track the transcript and status already delivered to this observer.
+type scriptExecutionCursor struct {
+	offset int
+	status scriptmodels.ExecutionStatus
+}
+
+func (cursor *scriptExecutionCursor) sendUpdates(execution *scriptmodels.ScriptExecution, send func(map[string]any) bool) bool {
+	if execution.Output != nil && len(*execution.Output) > cursor.offset {
+		if !send(map[string]any{"type": "output", "output": (*execution.Output)[cursor.offset:]}) {
+			return false
+		}
+		cursor.offset = len(*execution.Output)
+	}
+	if execution.IsComplete() {
+		send(map[string]any{"type": "completed", "status": string(execution.Status), "exit_code": execution.ExitCode})
+		return false
+	}
+	if cursor.status != execution.Status {
+		kind := "pending"
+		if execution.Status == scriptmodels.ExecutionStatusRunning {
+			kind = "started"
+		}
+		if !send(map[string]any{"type": kind, "status": string(execution.Status)}) {
+			return false
+		}
+		cursor.status = execution.Status
+	}
+	return true
 }
 
 func (h *ScriptExecutionHandler) findVisibleExecution(executionID uint64, userID, teamID string) (*scriptmodels.ScriptExecution, error) {

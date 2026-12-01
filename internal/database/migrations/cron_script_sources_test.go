@@ -41,3 +41,30 @@ func TestCronScriptSourcesMigrationPreservesCommandsAndSnapshots(t *testing.T) {
 	require.Equal(t, "Snapshot", saved.ScriptName)
 	require.Equal(t, "encrypted-body", saved.ScriptContent)
 }
+
+type cronMySQLDialect struct{ gorm.Dialector }
+
+func (cronMySQLDialect) Name() string { return "mysql" }
+
+func TestScriptSchemaCanResumeAndReportsMissingTables(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, db.Exec("CREATE TABLE servers(id TEXT PRIMARY KEY)").Error)
+	for _, m := range registeredMigrations {
+		if m.ID == "0076_11_30_000000_add_provisioning_scripts_to_servers" {
+			require.NoError(t, m.Up(db))
+			require.NoError(t, m.Up(db))
+		}
+	}
+	require.True(t, db.Migrator().HasColumn("servers", "provisioning_scripts"))
+	require.Error(t, addCronScriptSources(db))
+	require.NoError(t, db.Exec("CREATE TABLE crons(id TEXT PRIMARY KEY)").Error)
+	db.Dialector = cronMySQLDialect{db.Dialector}
+	require.NoError(t, addCronScriptSources(db))
+	var definition string
+	require.NoError(t, db.Raw("SELECT type FROM pragma_table_info('crons') WHERE name='script_content'").Scan(&definition).Error)
+	require.Equal(t, "LONGTEXT", definition)
+}

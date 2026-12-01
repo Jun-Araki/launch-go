@@ -146,3 +146,81 @@ func TestRootScriptsElevateAWSLoginButLocalScriptsDoNot(t *testing.T) {
 		})
 	}
 }
+
+type executionResultDispatcher func(*taskrunner.PendingTask) (*taskrunner.TaskResult, error)
+
+func (run executionResultDispatcher) Run(_ context.Context, task *taskrunner.PendingTask) (*taskrunner.TaskResult, error) {
+	return run(task)
+}
+
+func TestExecutionHandlesLegacyPayloadsAndUnavailableTargets(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, mutation, want string }{
+		{"saved script", "", ""}, {"deleted script", "DELETE FROM scripts", "find script"},
+		{"deleted server", "DELETE FROM servers", "find server"}, {"deleted execution", "DELETE FROM script_executions", "find execution"},
+		{"wrong target", "UPDATE script_executions SET script_id='another'", "target does not match"},
+		{"claim rejected", "CREATE TRIGGER reject_claim BEFORE UPDATE ON script_executions BEGIN SELECT RAISE(ABORT,'failure'); END", "claim execution"},
+		{"claimed by another worker", "CREATE TRIGGER skip_claim BEFORE UPDATE ON script_executions BEGIN SELECT RAISE(IGNORE); END", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job, dispatcher, db := executionFixture(t)
+			job.Payload.Content = nil
+			if tc.mutation != "" {
+				require.NoError(t, db.Exec(tc.mutation).Error)
+			}
+			err := job.Handle(ctx)
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.mutation == "" {
+				require.Equal(t, "echo edited", dispatcher.LastExecution().Script)
+			} else {
+				require.Zero(t, dispatcher.ExecutionCount())
+			}
+		})
+	}
+	job, _, _ := executionFixture(t)
+	job.Deps.Dispatcher = nil
+	require.ErrorContains(t, job.Handle(ctx), "dispatcher is unavailable")
+}
+
+func TestExecutionPersistsMonitorErrorsAndFailureOutput(t *testing.T) {
+	for _, result := range []*taskrunner.TaskResult{nil, {Output: "partial", Error: errors.New("connection lost")}} {
+		job, _, db := executionFixture(t)
+		job.Deps.Dispatcher = executionResultDispatcher(func(*taskrunner.PendingTask) (*taskrunner.TaskResult, error) { return result, nil })
+		require.NoError(t, job.Handle(context.Background()))
+		var saved models.ScriptExecution
+		require.NoError(t, db.First(&saved, 1).Error)
+		require.Equal(t, models.ExecutionStatusFailed, saved.Status)
+		require.Equal(t, 1, *saved.ExitCode)
+		if result == nil {
+			require.Contains(t, *saved.Output, "no result")
+		} else {
+			require.Equal(t, "partial\nconnection lost", *saved.Output)
+		}
+	}
+	prefix := strings.Repeat("a", maxStoredScriptOutput-1)
+	require.Equal(t, prefix+"\n[Output truncated at 10 MiB]\n", boundedOutput(prefix+"✓"))
+}
+
+func TestWorkerHandlesPersistenceFailureAndLateFailureNotification(t *testing.T) {
+	for _, sql := range []string{"SELECT RAISE(ABORT,'failed write')", "SELECT RAISE(IGNORE)"} {
+		job, _, db := executionFixture(t)
+		ctx := context.Background()
+		require.NoError(t, db.Exec("UPDATE script_executions SET output='partial'").Error)
+		require.NoError(t, db.Exec("CREATE TRIGGER refuse_update BEFORE UPDATE ON script_executions BEGIN "+sql+"; END").Error)
+		job.Failed(ctx, errors.New("failure"))
+		var saved models.ScriptExecution
+		require.NoError(t, db.First(&saved, 1).Error)
+		require.Equal(t, "partial", *saved.Output)
+	}
+	job, _, db := executionFixture(t)
+	job.Deps.Dispatcher = executionResultDispatcher(func(task *taskrunner.PendingTask) (*taskrunner.TaskResult, error) {
+		require.NoError(t, db.Exec("DROP TABLE script_executions").Error)
+		task.GetOnOutput()("partial")
+		return &taskrunner.TaskResult{}, nil
+	})
+	require.ErrorContains(t, job.Handle(context.Background()), "persist script result")
+}

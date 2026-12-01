@@ -55,7 +55,7 @@ func (h *ScriptHandler) Create(r *fiberutil.Request, req *dto.CreateScriptReques
 		return fiberutil.RespondForbidden(c, "Scripts can only be shared with the current team")
 	}
 
-	script, err := h.service.Create(c.Context(), userID, req)
+	script, err := h.service.Create(c.UserContext(), userID, req)
 	if err != nil {
 		return fiberutil.HandleError(c, err)
 	}
@@ -114,7 +114,7 @@ func (h *ScriptHandler) Execute(r *fiberutil.Request, req *dto.ExecuteScriptRequ
 func (h *ScriptHandler) ListExecutions(r *fiberutil.Request) error {
 	scriptID := r.Params("id")
 
-	executions, err := h.service.ListExecutions(r.Context(), scriptID, r.UserID, r.TeamID, r.Ctx.Query("batch_id"))
+	executions, err := h.service.ListExecutions(r.UserContext(), scriptID, r.UserID, r.TeamID, r.Ctx.Query("batch_id"))
 	if err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(r.Ctx, "Script not found")
@@ -138,7 +138,7 @@ func (h *ScriptHandler) GetExecution(r *fiberutil.Request) error {
 		return fiberutil.RespondBadRequest(c, "Invalid execution ID")
 	}
 
-	execution, err := h.service.GetExecution(r.Context(), executionID, r.UserID, r.TeamID)
+	execution, err := h.service.GetExecution(r.UserContext(), executionID, r.UserID, r.TeamID)
 	if err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(c, "Execution not found")

@@ -5,20 +5,19 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/kkz6/launch-go/internal/bootstrap/tasktemplates"
 	"github.com/kkz6/launch-go/internal/config"
 	"github.com/kkz6/launch-go/internal/database/serializers"
+	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/repositories"
+	servertemplates "github.com/kkz6/launch-go/internal/modules/server/tasks/templates"
+	"github.com/kkz6/launch-go/internal/modules/server/types"
 	"github.com/kkz6/launch-go/internal/pkg/queue"
 	"github.com/kkz6/launch-go/internal/pkg/signedurl"
 	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
+	"github.com/kkz6/launch-go/internal/pkg/taskrunner/templates"
 	"github.com/kkz6/launch-go/tests/testutil"
 	"github.com/rs/zerolog"
-
 	"github.com/stretchr/testify/require"
-
-	"github.com/kkz6/launch-go/internal/modules/server/models"
-	"github.com/kkz6/launch-go/internal/modules/server/types"
 )
 
 func TestProvisionSSHPolicyUsesEnrollmentSnapshot(t *testing.T) {
@@ -48,7 +47,9 @@ func TestProvisionSSHPolicyUsesEnrollmentSnapshot(t *testing.T) {
 }
 
 func TestProvisionJobBuildsTaskWithStoredManagementSources(t *testing.T) {
-	tasktemplates.MustRegisterAll()
+	if !templates.Has("server", "provision/configure_firewall.sh") {
+		require.NoError(t, templates.Register("server", servertemplates.FS, nil))
+	}
 	previous := signedurl.GetDefaultSigner()
 	signedurl.SetDefaultSigner(signedurl.NewSigner("test-key"))
 	t.Cleanup(func() { signedurl.SetDefaultSigner(previous) })

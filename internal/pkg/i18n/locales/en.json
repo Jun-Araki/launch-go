@@ -837,5 +837,14 @@
   "Caddy 2 (Load Balancer) Log": "Caddy 2 (Load Balancer) Log",
   "Supervisor Log": "Supervisor Log",
   "Rename Default Username to Captain": "Rename Default Username to Captain",
-  "The default UNIX username on provisioned servers is being renamed from `launcher` to `captain`. This update renames the system user, moves the home directory, and updates all related configuration files (Caddyfile, systemd services, crontab) on your servers.\n\nThis is a safe, idempotent operation — if a server already has the `captain` user, it will be skipped automatically.": "The default UNIX username on provisioned servers is being renamed from `launcher` to `captain`. This update renames the system user, moves the home directory, and updates all related configuration files (Caddyfile, systemd services, crontab) on your servers.\n\nThis is a safe, idempotent operation — if a server already has the `captain` user, it will be skipped automatically."
+  "The default UNIX username on provisioned servers is being renamed from `launcher` to `captain`. This update renames the system user, moves the home directory, and updates all related configuration files (Caddyfile, systemd services, crontab) on your servers.\n\nThis is a safe, idempotent operation — if a server already has the `captain` user, it will be skipped automatically.": "The default UNIX username on provisioned servers is being renamed from `launcher` to `captain`. This update renames the system user, moves the home directory, and updates all related configuration files (Caddyfile, systemd services, crontab) on your servers.\n\nThis is a safe, idempotent operation — if a server already has the `captain` user, it will be skipped automatically.",
+  "Choose a PNG or JPEG image up to 2 MB": "Choose a PNG or JPEG image up to 2 MB",
+  "Choose a PNG or JPEG image": "Choose a PNG or JPEG image",
+  "Choose a valid PNG or JPEG image": "Choose a valid PNG or JPEG image",
+  "Logo dimensions must be at most 4096 pixels and 12 megapixels": "Logo dimensions must be at most 4096 pixels and 12 megapixels",
+  "Logo image is too complex": "Logo image is too complex",
+  "Personal workspaces are created during registration": "Personal workspaces are created during registration",
+  "Organisation logo updated": "Organisation logo updated",
+  "Organisation logo removed": "Organisation logo removed",
+  "The invitation is pending, but its email could not be sent. Use Resend to try again.": "The invitation is pending, but its email could not be sent. Use Resend to try again."
 }

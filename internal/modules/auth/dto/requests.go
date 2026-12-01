@@ -130,7 +130,7 @@ type ConfirmTwoFactorRequest struct {
 // CreateTeamRequest represents a team creation request
 type CreateTeamRequest struct {
 	Name         string `json:"name" validate:"required,min=2,max=255"`
-	PersonalTeam bool   `json:"personal_team"`
+	PersonalTeam bool   `json:"personal_team" validate:"eq=false"`
 }
 
 func (r *CreateTeamRequest) Normalize() {

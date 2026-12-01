@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/base64"
 	"net/url"
 
 	basemodels "github.com/kkz6/launch-go/internal/pkg/models"
@@ -11,6 +12,7 @@ type Team struct {
 	basemodels.BaseModel
 	UserID               string  `gorm:"column:user_id;type:char(26);not null;index" json:"user_id"`
 	Name                 string  `gorm:"type:varchar(255);not null" json:"name"`
+	LogoData             []byte  `gorm:"column:logo_data" json:"-"`
 	ImagePath            *string `gorm:"column:image_path;type:varchar(255)" json:"image_path,omitempty"`
 	PersonalTeam         bool    `gorm:"type:tinyint(1);not null;default:0" json:"personal_team"`
 	RequiresSubscription bool    `gorm:"type:tinyint(1);not null;default:1" json:"requires_subscription"`
@@ -28,6 +30,9 @@ func (Team) TableName() string {
 
 // ImageURL returns the team's image URL or a default avatar
 func (t *Team) ImageURL() string {
+	if len(t.LogoData) > 0 {
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(t.LogoData)
+	}
 	if t.ImagePath != nil && *t.ImagePath != "" {
 		return *t.ImagePath
 	}

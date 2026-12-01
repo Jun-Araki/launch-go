@@ -40,6 +40,9 @@ func (s *TeamService) SetMembershipCache(c *launchcache.TeamMembershipCache) {
 
 // CreateTeam creates a new team
 func (s *TeamService) CreateTeam(ctx context.Context, userID string, req *dto.CreateTeamRequest) (*models.Team, error) {
+	if req.PersonalTeam {
+		return nil, fiberutil.Validation("Personal workspaces are created during registration")
+	}
 	team := &models.Team{
 		Name:         req.Name,
 		UserID:       userID,
@@ -92,10 +95,20 @@ func (s *TeamService) UpdateTeam(ctx context.Context, userID, teamID string, req
 
 	team.Name = req.Name
 
-	if err := s.repos.Team().Update(ctx, team); err != nil {
+	if err := s.repos.DB().WithContext(ctx).Model(&models.Team{}).Where("id = ? AND user_id = ?", team.ID, userID).Update("name", req.Name).Error; err != nil {
 		return nil, err
 	}
 
+	team, err = s.repos.Team().FindByID(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if team == nil {
+		return nil, fiberutil.NotFound()
+	}
+	if team.UserID != userID {
+		return nil, fiberutil.Forbidden()
+	}
 	activity.RecordWithLog(ctx, "auth", "updated", userID, team, "Team was updated")
 
 	return team, nil

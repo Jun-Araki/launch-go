@@ -837,5 +837,14 @@
   "Caddy 2 (Load Balancer) Log": "Caddy 2（ロードバランサー）ログ",
   "Supervisor Log": "Supervisorログ",
   "Rename Default Username to Captain": "デフォルトユーザー名をcaptainへ変更",
-  "The default UNIX username on provisioned servers is being renamed from `launcher` to `captain`. This update renames the system user, moves the home directory, and updates all related configuration files (Caddyfile, systemd services, crontab) on your servers.\n\nThis is a safe, idempotent operation — if a server already has the `captain` user, it will be skipped automatically.": "プロビジョニング済みサーバーのデフォルトUNIXユーザー名を`launcher`から`captain`へ変更します。この更新では、システムユーザーとホームディレクトリを移行し、サーバー上の関連設定ファイル（Caddyfile、systemdサービス、crontab）を更新します。\n\nこの処理は安全で、繰り返し実行しても同じ結果になります。`captain`ユーザーがすでに存在するサーバーは自動的にスキップされます。"
+  "The default UNIX username on provisioned servers is being renamed from `launcher` to `captain`. This update renames the system user, moves the home directory, and updates all related configuration files (Caddyfile, systemd services, crontab) on your servers.\n\nThis is a safe, idempotent operation — if a server already has the `captain` user, it will be skipped automatically.": "プロビジョニング済みサーバーのデフォルトUNIXユーザー名を`launcher`から`captain`へ変更します。この更新では、システムユーザーとホームディレクトリを移行し、サーバー上の関連設定ファイル（Caddyfile、systemdサービス、crontab）を更新します。\n\nこの処理は安全で、繰り返し実行しても同じ結果になります。`captain`ユーザーがすでに存在するサーバーは自動的にスキップされます。",
+  "Choose a PNG or JPEG image up to 2 MB": "2 MB以下のPNGまたはJPEG画像を選択してください",
+  "Choose a PNG or JPEG image": "PNGまたはJPEG画像を選択してください",
+  "Choose a valid PNG or JPEG image": "有効なPNGまたはJPEG画像を選択してください",
+  "Logo dimensions must be at most 4096 pixels and 12 megapixels": "ロゴ画像は各辺4096ピクセル以下、1200万画素以下にしてください",
+  "Logo image is too complex": "ロゴ画像を小さくして、もう一度お試しください",
+  "Personal workspaces are created during registration": "個人用ワークスペースはユーザー登録時に作成されます",
+  "Organisation logo updated": "組織のロゴを更新しました",
+  "Organisation logo removed": "組織のロゴを削除しました",
+  "The invitation is pending, but its email could not be sent. Use Resend to try again.": "招待は保留中ですが、メールを送信できませんでした。「再送信」からもう一度お試しください。"
 }

@@ -304,7 +304,7 @@ func TestDeleteFile(t *testing.T) {
 
 	script := task.Script()
 	assert.Contains(t, script, taskrunner.ShellQuote("/etc/launch/app.conf"))
-	assert.Contains(t, script, "Cron file deleted successfully")
+	assert.Contains(t, script, "File deleted successfully")
 }
 
 func TestGetFile(t *testing.T) {

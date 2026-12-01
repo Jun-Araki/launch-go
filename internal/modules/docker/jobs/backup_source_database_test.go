@@ -55,3 +55,84 @@ func TestBackupDoesNotExecuteWhenSourceCannotBeRecorded(t *testing.T) {
 	require.ErrorContains(t, err, "record backup source database")
 	require.Zero(t, fixture.dispatcher.ExecutionCount())
 }
+
+func TestBackupSourceReusesConcurrentCapture(t *testing.T) {
+	for _, savedSource := range []string{"original-database", ""} {
+		t.Run("source="+savedSource, func(t *testing.T) {
+			fixture := newBackupExecutionFixture(t, true)
+			require.NoError(t, fixture.db.Model(&models.DatabaseBackupRun{}).Where("id = ?", fixture.runID).Update("status", "running").Error)
+			var staleRun models.DatabaseBackupRun
+			require.NoError(t, fixture.db.First(&staleRun, "id = ?", fixture.runID).Error)
+			require.Nil(t, staleRun.SourceDatabase)
+
+			// Another attempt captures the source after this one loads the row.
+			// An explicitly recorded empty namespace must also remain immutable.
+			require.NoError(t, fixture.db.Model(&models.DatabaseBackupRun{}).Where("id = ?", fixture.runID).Update("source_database", savedSource).Error)
+			source, err := fixture.job.captureSourceDatabase(context.Background(), &staleRun, "changed-settings")
+			require.NoError(t, err)
+			require.Equal(t, savedSource, source)
+			require.NotNil(t, staleRun.SourceDatabase)
+			require.Equal(t, savedSource, *staleRun.SourceDatabase)
+
+			var persisted models.DatabaseBackupRun
+			require.NoError(t, fixture.db.First(&persisted, "id = ?", fixture.runID).Error)
+			require.NotNil(t, persisted.SourceDatabase)
+			require.Equal(t, savedSource, *persisted.SourceDatabase)
+		})
+	}
+}
+
+func TestBackupSourceCaptureRacesPreventExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		trigger    string
+		errMessage string
+		deleted    bool
+		status     string
+	}{
+		{
+			name: "metadata write ignored", trigger: "SELECT RAISE(IGNORE);",
+			errMessage: "backup source could not be recorded", status: "running",
+		},
+		{
+			name:       "run deleted before capture",
+			trigger:    "DELETE FROM docker_database_backup_runs WHERE id = OLD.id; SELECT RAISE(IGNORE);",
+			errMessage: "record backup source database", deleted: true,
+		},
+		{
+			name:    "run becomes terminal before capture",
+			trigger: "UPDATE docker_database_backup_runs SET status = 'failed' WHERE id = OLD.id; SELECT RAISE(IGNORE);",
+			status:  "failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newBackupExecutionFixture(t, true)
+			// Apply the competing database change immediately before the source
+			// write, after the worker has claimed and loaded the running attempt.
+			require.NoError(t, fixture.db.Exec(`
+				CREATE TRIGGER change_run_before_source
+				BEFORE UPDATE OF source_database ON docker_database_backup_runs
+				BEGIN `+tc.trigger+` END
+			`).Error)
+
+			err := fixture.job.Handle(context.Background())
+			if tc.errMessage == "" {
+				require.NoError(t, err, "a terminal attempt must be skipped")
+			} else {
+				require.ErrorContains(t, err, tc.errMessage)
+			}
+			require.Zero(t, fixture.dispatcher.ExecutionCount())
+
+			var persisted models.DatabaseBackupRun
+			readErr := fixture.db.First(&persisted, "id = ?", fixture.runID).Error
+			if tc.deleted {
+				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				require.ErrorIs(t, readErr, gorm.ErrRecordNotFound)
+			} else {
+				require.NoError(t, readErr)
+				require.Equal(t, tc.status, persisted.Status)
+				require.Nil(t, persisted.SourceDatabase)
+			}
+		})
+	}
+}

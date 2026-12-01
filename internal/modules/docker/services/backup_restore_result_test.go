@@ -126,6 +126,16 @@ func TestRestoreSuccessIdentifiesSelectedTarget(t *testing.T) {
 	require.Equal(t, 1, f.events.calls)
 }
 
+func TestRestoreDefaultDispatcherRejectsMissingSSHCredentials(t *testing.T) {
+	f := newRestoreServiceFixture(t)
+	// Use the production dispatcher. The fixture server has no SSH key, so
+	// authentication must fail locally without connecting or reporting success.
+	f.service = NewBackupService(f.service.ServiceDeps())
+	err := f.service.Restore(context.Background(), f.source.ID, f.source.ProjectID, f.source.ServerID, f.source.TeamID, "user-1", &dto.RestoreBackupRequest{RunID: f.run.ID})
+	require.ErrorContains(t, err, "no authentication method provided")
+	require.Zero(t, f.events.calls)
+}
+
 func TestRestoreErrorRedactsBeforeTruncating(t *testing.T) {
 	secret := "very-long-'secret&value"
 	for _, form := range []string{secret, taskrunner.ShellQuote(secret), url.QueryEscape(secret), url.PathEscape(secret)} {

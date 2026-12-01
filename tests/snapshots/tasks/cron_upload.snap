@@ -4,13 +4,12 @@ umask 077
 CRON_PATH='/etc/cron.d/backup-job'
 LOG_PATH='/home/launcher/.launch/cron-backup.log'
 RUN_USER='launcher'
-LOG_DIR=$(dirname -- "$LOG_PATH")
-mkdir -p -- "$LOG_DIR"
-if [ ! -f "$LOG_PATH" ]; then
-    touch -- "$LOG_PATH"
-fi
-chown "$RUN_USER:$RUN_USER" "$LOG_PATH" "$LOG_DIR"
-chmod 600 "$LOG_PATH"
+runuser -u "$RUN_USER" -- sh -ec '
+    umask 077
+    mkdir -p -- "$(dirname -- "$1")"
+    : >> "$1"
+    chmod 600 "$1"
+' sh "$LOG_PATH"
 CRON_TEMP=$(mktemp "${CRON_PATH}.XXXXXX")
 SCRIPT_TEMP=''
 trap 'rm -f -- "$CRON_TEMP" ${SCRIPT_TEMP:+"$SCRIPT_TEMP"}' EXIT

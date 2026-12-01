@@ -138,7 +138,7 @@ func TestRootScriptsElevateAWSLoginButLocalScriptsDoNot(t *testing.T) {
 			require.NoError(t, job.Handle(context.Background()))
 			if runAs == "root" {
 				require.Equal(t, "ubuntu", dispatcher.LastExecution().AsUser)
-				require.Contains(t, dispatcher.LastExecution().Script, "exec sudo -n -- bash -c")
+				require.Contains(t, dispatcher.LastExecution().Script, "exec sudo -n -- bash --")
 			} else {
 				require.Equal(t, "launch", dispatcher.LastExecution().AsUser)
 				require.Equal(t, "echo original web", dispatcher.LastExecution().Script)
@@ -201,6 +201,7 @@ func TestExecutionPersistsMonitorErrorsAndFailureOutput(t *testing.T) {
 			require.Equal(t, "partial\nconnection lost", *saved.Output)
 		}
 	}
+	require.Equal(t, "before␀�after", boundedOutput("before\x00\xffafter"))
 	prefix := strings.Repeat("a", maxStoredScriptOutput-1)
 	require.Equal(t, prefix+"\n[Output truncated at 10 MiB]\n", boundedOutput(prefix+"✓"))
 }

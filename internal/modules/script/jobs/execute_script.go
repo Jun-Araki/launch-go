@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -166,6 +167,8 @@ func (j *ExecuteScriptJob) Handle(ctx context.Context) error {
 const maxStoredScriptOutput = 10 << 20
 
 func boundedOutput(output string) string {
+	// PostgreSQL text cannot store NUL or malformed UTF-8 from a command.
+	output = strings.ReplaceAll(strings.ToValidUTF8(output, "�"), "\x00", "␀")
 	if len(output) <= maxStoredScriptOutput {
 		return output
 	}

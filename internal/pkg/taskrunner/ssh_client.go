@@ -749,6 +749,16 @@ func quoteShellArg(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
+// AsRootScript reopens the uploaded file with sudo. Keeping its contents out of
+// argv supports large scripts and preserves stdin for the script itself.
+func AsRootScript(script string) string {
+	return `#!/bin/bash
+if [ "$(id -u)" != 0 ]; then
+    exec sudo -n -- bash -- "$0" "$@"
+fi
+` + script
+}
+
 // ShellQuote returns a POSIX-shell-safe single argument. Task templates use
 // this when embedding paths or identifiers in remote commands; keeping the
 // implementation here avoids each package inventing subtly unsafe escaping.

@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"strings"
+
 	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
 )
 
@@ -18,9 +20,9 @@ func RunScript(cfg RunScriptConfig) taskrunner.Task {
 		name = "Run Script"
 	}
 
-	content := cfg.Content
+	content := strings.ReplaceAll(cfg.Content, "\r\n", "\n")
 	if cfg.ElevatePrivileges {
-		content = "#!/bin/bash\nexec sudo -n -- bash -c " + taskrunner.ShellQuote(content) + "\n"
+		content = taskrunner.AsRootScript(content)
 	}
 	return taskrunner.NewBaseTask(
 		taskrunner.WithName(name),

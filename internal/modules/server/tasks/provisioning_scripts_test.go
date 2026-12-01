@@ -76,10 +76,9 @@ func executeSetupScriptTest(t *testing.T, scripts []models.ProvisioningScript, c
 	// Stub privilege changes; run the real Bash subprocess and temporary-file
 	// lifecycle so quoting, exit handling and stdin content are exercised.
 	builder.WriteString(`set -euo pipefail
-chown() { :; }
 sudo() {
-  printf 'as-user:%s\n' "$3"
-  shift 4
+  printf 'as-user:%s\n' "$4"
+  shift 5
   "$@"
 }
 `)

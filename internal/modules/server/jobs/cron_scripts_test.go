@@ -61,7 +61,7 @@ func TestCronJobsUseRootPrivilegesForProviderLogin(t *testing.T) {
 			for _, execution := range fake.Executions {
 				require.Equal(t, server.RootUsername(), execution.AsUser)
 				if provider == types.ProviderAWS {
-					require.Contains(t, execution.Script, "exec sudo -n -- bash -c ")
+					require.Contains(t, execution.Script, "exec sudo -n -- bash -- ")
 				} else {
 					require.NotContains(t, execution.Script, "exec sudo")
 				}

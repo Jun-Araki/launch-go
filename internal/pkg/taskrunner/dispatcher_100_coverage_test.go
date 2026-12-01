@@ -247,7 +247,7 @@ func TestDispatcher100RemoteSetupAndDispatchModes(t *testing.T) {
 		if err != nil || result == nil || result.Output != "foreground output" || finished != result {
 			t.Fatalf("unexpected foreground result: (%+v, %v)", result, err)
 		}
-		if client.closeCount != 1 || string(client.uploaded) != task.Script() || client.uploadMode != 0o755 {
+		if client.closeCount != 1 || string(client.uploaded) != task.Script() || client.uploadMode != 0o700 {
 			t.Fatalf("foreground cleanup/upload mismatch: %+v", client)
 		}
 		if !strings.Contains(client.uploadPath, "foreground-id") || len(client.runCommands) != 2 {

@@ -22,16 +22,15 @@ func appendProvisioningScripts(builder *strings.Builder, scripts []models.Provis
 			}
 			builder.WriteString("\n# === Custom setup script ===\n")
 			builder.WriteString("printf '%s\\n' " + taskrunner.ShellQuote(markers.FormatStatus("Running setup script: "+script.Name)) + "\n")
-			builder.WriteString("(\n")
-			builder.WriteString("  LAUNCH_SETUP_FILE=$(mktemp /tmp/launch-setup.XXXXXXXX)\n")
-			builder.WriteString("  trap 'rm -f -- \"$LAUNCH_SETUP_FILE\"' EXIT\n")
-			builder.WriteString("  printf '%s' " + taskrunner.ShellQuote(base64.StdEncoding.EncodeToString([]byte(script.Content))) + " | base64 --decode > \"$LAUNCH_SETUP_FILE\"\n")
-			builder.WriteString("  chmod 600 \"$LAUNCH_SETUP_FILE\"\n")
-			builder.WriteString("  chown -- " + taskrunner.ShellQuote(user) + " \"$LAUNCH_SETUP_FILE\"\n")
-			// Root provisioning may be in /root. Start in the selected user's
-			// home and preserve noninteractive apt behaviour across sudo.
-			builder.WriteString("  sudo -H -u " + taskrunner.ShellQuote(user) + " -- env DEBIAN_FRONTEND=noninteractive bash -e -o pipefail -c 'cd -- \"$HOME\"; exec bash -e -o pipefail \"$1\"' setup \"$LAUNCH_SETUP_FILE\"\n")
-			builder.WriteString(")\n")
+			// Let the target account create and remove its own private file. The
+			// SSH login may be the provider's sudo user instead of root.
+			builder.WriteString("printf '%s' " + taskrunner.ShellQuote(base64.StdEncoding.EncodeToString([]byte(script.Content))) +
+				" | sudo -n -H -u " + taskrunner.ShellQuote(user) +
+				" -- env DEBIAN_FRONTEND=noninteractive bash -e -o pipefail -c " + taskrunner.ShellQuote(`cd -- "$HOME"
+setup_file=$(mktemp /tmp/launch-setup.XXXXXXXX)
+trap 'rm -f -- "$setup_file"' EXIT
+base64 --decode > "$setup_file"
+bash -e -o pipefail "$setup_file" </dev/null`) + "\n")
 			// A script may finish with printf rather than a newline. Markers must
 			// start on their own line for the progress reader to recognise them.
 			builder.WriteString("printf '\\n'\n")

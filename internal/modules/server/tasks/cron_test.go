@@ -18,13 +18,15 @@ func cronTaskEnvironment(t *testing.T) (string, []string) {
 	// Exercise the generated shell without requiring privileged ownership changes.
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "chown"), []byte("#!/bin/bash\nexit 0\n"), 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "install"), []byte("#!/bin/bash\nmkdir -p -- \"${@: -1}\"\n"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "runuser"), []byte("#!/bin/sh\n[ \"$1\" = -u ] && [ \"$3\" = -- ] || exit 90\nshift 3\nexec \"$@\"\n"), 0755))
 	return dir, append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 }
 
 func runCronTask(t *testing.T, script string, env []string) error {
 	t.Helper()
-	cmd := exec.Command("bash")
-	cmd.Stdin = strings.NewReader(script)
+	path := filepath.Join(t.TempDir(), "cron.sh")
+	require.NoError(t, os.WriteFile(path, []byte(script), 0700))
+	cmd := exec.Command("bash", path)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -91,12 +93,14 @@ func TestCronTasksElevateNonRootProviderLogin(t *testing.T) {
 [ "$1" = '-n' ] && [ "$2" = '--' ] || exit 91
 printf 'called\n' >> "$CRON_TEST_SUDO_MARKER"
 shift 2
+export TEST_EFFECTIVE_UID=0
 exec "$@"
 `), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bin", "id"), []byte("#!/bin/sh\necho \"${TEST_EFFECTIVE_UID:-1000}\"\n"), 0755))
 	config := UploadCronConfig{
 		Path: filepath.Join(dir, "cron-job"), Contents: "* * * * * root /bin/bash /script.sh",
 		LogPath: filepath.Join(dir, "cron.log"), User: "root",
-		ScriptPath: filepath.Join(dir, "scripts", "job.sh"), ScriptContent: "printf '%s\\n' '$HOME 100% `literal`'",
+		ScriptPath: filepath.Join(dir, "scripts", "job.sh"), ScriptContent: "#" + strings.Repeat("x", 256*1024) + "\n" + "printf '%s\\n' '$HOME 100% `literal`'",
 		ElevatePrivileges: true,
 	}
 	require.NoError(t, runCronTask(t, UploadCron(config).Script(), env))

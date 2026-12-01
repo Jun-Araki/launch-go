@@ -12,12 +12,13 @@ type FirewallRule struct {
 	basemodels.BaseModel
 	basemodels.InstallableModel
 	basemodels.ServerScoped
-	Name     string           `gorm:"type:varchar(255);not null" json:"name"`
-	Action   types.RuleAction `gorm:"type:varchar(255);not null" json:"action"`
-	Port     string           `gorm:"type:varchar(255);not null" json:"port"`
-	FromIPv4 *string          `gorm:"column:from_ipv4;type:varchar(255)" json:"from_ipv4,omitempty"`
-	Mask     *string          `gorm:"type:varchar(255)" json:"mask,omitempty"`
-	Note     *string          `gorm:"type:text" json:"note,omitempty"`
+	IsManaged bool             `gorm:"not null;default:false" json:"is_managed"`
+	Name      string           `gorm:"type:varchar(255);not null" json:"name"`
+	Action    types.RuleAction `gorm:"type:varchar(255);not null" json:"action"`
+	Port      string           `gorm:"type:varchar(255);not null" json:"port"`
+	FromIPv4  *string          `gorm:"column:from_ipv4;type:varchar(255)" json:"from_ipv4,omitempty"`
+	Mask      *string          `gorm:"type:varchar(255)" json:"mask,omitempty"`
+	Note      *string          `gorm:"type:text" json:"note,omitempty"`
 
 	// Relations
 	Server *Server `gorm:"foreignKey:ServerID;references:ID" json:"server,omitempty"`

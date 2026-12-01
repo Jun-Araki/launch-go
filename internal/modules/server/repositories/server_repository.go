@@ -25,12 +25,32 @@ func NewServerRepository(db *gorm.DB) *ServerRepository {
 	}
 }
 
-func (r *ServerRepository) CreateContaboImport(ctx context.Context, server *models.Server) (bool, error) {
-	result := r.DB.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "team_id"}, {Name: "contabo_instance_key"}},
-		DoNothing: true,
-	}).Create(server)
-	return result.RowsAffected == 1, result.Error
+// CreateWithFirewallRules saves the server and its provisioning policy atomically.
+// A duplicate Contabo import has no side effects on the existing server.
+func (r *ServerRepository) CreateWithFirewallRules(ctx context.Context, server *models.Server, rules []models.FirewallRule) (bool, error) {
+	var created bool
+	err := r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		insert := tx
+		if server.ContaboInstanceKey != nil {
+			insert = tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "team_id"}, {Name: "contabo_instance_key"}},
+				DoNothing: true,
+			})
+		}
+		result := insert.Create(server)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		for i := range rules {
+			rules[i].ServerID = server.ID
+		}
+		if err := tx.Create(&rules).Error; err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	return created && err == nil, err
 }
 
 func (r *ServerRepository) FindContaboImports(ctx context.Context, teamID string, keys []string) ([]models.Server, error) {

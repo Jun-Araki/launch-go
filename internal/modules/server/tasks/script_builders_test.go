@@ -126,6 +126,12 @@ func TestFirewallRuleFormatting(t *testing.T) {
 		expected string
 	}{
 		{
+			name:     "port text is one literal argument",
+			action:   FirewallAllow,
+			port:     "port with spaces",
+			expected: "sudo ufw allow to any port 'port with spaces'",
+		},
+		{
 			name:     "allow tcp port",
 			action:   FirewallAllow,
 			port:     "8080",

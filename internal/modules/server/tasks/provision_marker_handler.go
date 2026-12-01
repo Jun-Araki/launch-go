@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,10 +78,59 @@ func (h *ProvisionMarkerHandler) OnMarker(ctx context.Context, taskID string, ma
 	case markers.Error:
 		return h.handleError(ctx, marker)
 
+	case markers.VerifySSHFirewall:
+		return h.confirmSSHFirewall(ctx, marker.Value)
+
 	case markers.DetectedOS:
 		return h.handleDetectedOS(ctx, marker)
 	}
 
+	return nil
+}
+
+var firewallChallenge = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+// The stream delivering this marker can survive a rule change. Only a new
+// authenticated connection proves the worker can still manage the server.
+func (h *ProvisionMarkerHandler) confirmSSHFirewall(ctx context.Context, challenge string) error {
+	if !firewallChallenge.MatchString(challenge) {
+		return fmt.Errorf("invalid SSH firewall challenge")
+	}
+	if h.db == nil {
+		return fmt.Errorf("server database unavailable for SSH firewall verification")
+	}
+
+	// Read the host key recorded by the connection that started provisioning.
+	var server models.Server
+	if err := h.db.WithContext(ctx).Where("id = ? AND team_id = ?", h.serverID, h.teamID).First(&server).Error; err != nil {
+		return fmt.Errorf("load server for SSH firewall verification: %w", err)
+	}
+	if server.HostKey == "" {
+		return fmt.Errorf("missing pinned host key for SSH firewall verification")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	client, err := server.ConnectionAsRoot().NewSSHClient()
+	if err != nil {
+		return fmt.Errorf("create SSH firewall verification client: %w", err)
+	}
+	defer client.Close()
+	if err := client.ConnectContext(probeCtx); err != nil {
+		return fmt.Errorf("verify fresh SSH connection through firewall: %w", err)
+	}
+	stop := context.AfterFunc(probeCtx, func() { _ = client.Close() })
+	defer stop()
+
+	// The provisioning script holds open a root-only challenge directory.
+	// A late acknowledgment cannot recreate it after rollback or a retry.
+	dir := "/run/launchctl-ssh-verify/" + challenge
+	result, err := client.Run(probeCtx, "sudo -n touch -- "+dir+"/confirmed")
+	if err != nil {
+		return fmt.Errorf("confirm SSH firewall challenge: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("confirm SSH firewall challenge: exit code %d", result.ExitCode)
+	}
 	return nil
 }
 

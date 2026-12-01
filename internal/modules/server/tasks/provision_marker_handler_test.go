@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -115,6 +116,80 @@ func TestOnMarkerDispatchesByType(t *testing.T) {
 			assert.Contains(t, eventNames(broadcaster), tc.wantEvent)
 		})
 	}
+}
+
+func TestSSHFirewallVerificationUsesFreshAuthenticatedConnection(t *testing.T) {
+	const challenge = "9e39d45ea6281d3f0618de0a64ee43b6"
+	const command = "sudo -n touch -- /run/launchctl-ssh-verify/" + challenge + "/confirmed"
+	marker := &markers.Marker{Type: markers.VerifySSHFirewall, Value: challenge}
+
+	for _, tc := range []struct {
+		name      string
+		response  recoverySSHResponse
+		wantError string
+	}{
+		{name: "confirmed", response: recoverySSHResponse{match: command}},
+		{name: "challenge expired", response: recoverySSHResponse{match: command, exitCode: 1}, wantError: "exit code 1"},
+		{name: "connection interrupted", response: recoverySSHResponse{match: command, dropSession: true}, wantError: "confirm SSH firewall challenge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := markerDB(t)
+			probe := newRecoverySSHServer(t, tc.response)
+			server := sshBackedTask(t, probe).Server
+			server.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(probe.signer.PublicKey())))
+			require.NoError(t, db.Create(server).Error)
+			handler := newMarkerHandler(t, db, &recoveryBroadcaster{})
+			err := handler.OnMarker(context.Background(), "task-1", marker)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantError)
+			}
+			require.Equal(t, []string{command}, probe.ranCommands())
+		})
+	}
+
+	t.Run("worker canceled during confirmation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		db := markerDB(t)
+		probe := newRecoverySSHServer(t, recoverySSHResponse{match: command, onExec: cancel, dropSession: true})
+		server := sshBackedTask(t, probe).Server
+		server.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(probe.signer.PublicKey())))
+		require.NoError(t, db.Create(server).Error)
+		handler := newMarkerHandler(t, db, &recoveryBroadcaster{})
+		require.ErrorContains(t, handler.OnMarker(ctx, "task-1", marker), "confirm SSH firewall challenge")
+	})
+
+	t.Run("host key mismatch", func(t *testing.T) {
+		db := markerDB(t)
+		probe := newRecoverySSHServer(t)
+		server := sshBackedTask(t, probe).Server
+		server.HostKey = "untrusted"
+		require.NoError(t, db.Create(server).Error)
+		handler := newMarkerHandler(t, db, &recoveryBroadcaster{})
+		require.ErrorContains(t, handler.OnMarker(context.Background(), "task-1", marker), "verify fresh SSH connection")
+		require.Empty(t, probe.ranCommands())
+	})
+
+	t.Run("server credentials unavailable", func(t *testing.T) {
+		db := markerDB(t)
+		handler := newMarkerHandler(t, db, &recoveryBroadcaster{})
+		require.ErrorContains(t, handler.OnMarker(context.Background(), "task-1", marker), "load server")
+		server := markerServer(t, db)
+		require.ErrorContains(t, handler.OnMarker(context.Background(), "task-1", marker), "missing pinned host key")
+		require.NoError(t, db.Model(server).Update("host_key", "stored-key").Error)
+		require.ErrorContains(t, handler.OnMarker(context.Background(), "task-1", marker), "create SSH firewall verification client")
+	})
+}
+
+func TestSSHFirewallVerificationRejectsInvalidChallenges(t *testing.T) {
+	handler := NewProvisionMarkerHandler(ProvisionMarkerHandlerConfig{})
+	for _, value := range []string{"", "../unexpected", strings.Repeat("A", 32), strings.Repeat("a", 33)} {
+		err := handler.OnMarker(context.Background(), "task-1", &markers.Marker{Type: markers.VerifySSHFirewall, Value: value})
+		require.ErrorContains(t, err, "invalid SSH firewall challenge")
+	}
+	require.ErrorContains(t, handler.confirmSSHFirewall(context.Background(), strings.Repeat("a", 32)), "database unavailable")
 }
 
 // An unrecognised marker is ignored rather than erroring — scripts may emit

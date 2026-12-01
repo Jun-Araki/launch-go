@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/hibiken/asynq"
 
@@ -42,6 +43,15 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 		return fmt.Errorf("failed to find server: %w", err)
 	}
 
+	rules, err := j.Deps.Repos.FirewallRule().FindByServer(ctx, j.server.ID)
+	if err != nil {
+		return fmt.Errorf("load provision firewall rules: %w", err)
+	}
+	sources, err := provisionSSHSources(rules, j.server.GetSSHPort())
+	if err != nil {
+		return err
+	}
+
 	if err := j.Deps.Repos.Server().UpdateStatus(ctx, j.server.ID, types.ServerStatusProvisioning); err != nil {
 		return fmt.Errorf("failed to update server status: %w", err)
 	}
@@ -70,43 +80,45 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 	var task taskrunner.Task
 	if j.server.Type != nil && *j.server.Type == string(types.ServerTypeDocker) {
 		dockerConfig := tasks.ProvisionDockerServerConfig{
-			ServerID:         j.server.ID,
-			TeamID:           j.server.TeamID,
-			ServerName:       j.server.Name,
-			MemoryInMB:       getMemoryInMB(j.server),
-			PublicIPv4:       getPublicIP(j.server),
-			Provider:         string(j.server.Provider),
-			PublicKey:        j.server.PublicKey.String(),
-			Username:         j.server.GetUsername(),
-			Password:         j.server.Password.String(),
-			WorkingDirectory: getWorkingDir(j.server),
-			SSHKeys:          sshKeyContents,
-			SSHPort:          j.server.GetSSHPort(),
-			NetworkName:      tasks.DockerNetworkName,
-			RootDir:          tasks.DockerRootDir,
-			TraefikVersion:   tasks.TraefikVersion,
-			TraefikContainer: tasks.TraefikContainerName,
+			ServerID:             j.server.ID,
+			TeamID:               j.server.TeamID,
+			ServerName:           j.server.Name,
+			MemoryInMB:           getMemoryInMB(j.server),
+			PublicIPv4:           getPublicIP(j.server),
+			Provider:             string(j.server.Provider),
+			PublicKey:            j.server.PublicKey.String(),
+			Username:             j.server.GetUsername(),
+			Password:             j.server.Password.String(),
+			WorkingDirectory:     getWorkingDir(j.server),
+			SSHKeys:              sshKeyContents,
+			SSHPort:              j.server.GetSSHPort(),
+			ManagementSSHSources: sources,
+			NetworkName:          tasks.DockerNetworkName,
+			RootDir:              tasks.DockerRootDir,
+			TraefikVersion:       tasks.TraefikVersion,
+			TraefikContainer:     tasks.TraefikContainerName,
 		}
 		task = tasks.ProvisionDockerServer(dockerConfig)
 	} else {
 		provisionConfig := tasks.ProvisionFreshServerConfig{
-			ServerID:         j.server.ID,
-			TeamID:           j.server.TeamID,
-			ServerName:       j.server.Name,
-			MemoryInMB:       getMemoryInMB(j.server),
-			PublicIPv4:       getPublicIP(j.server),
-			Provider:         string(j.server.Provider),
-			PublicKey:        j.server.PublicKey.String(),
-			Username:         j.server.GetUsername(),
-			Password:         j.server.Password.String(),
-			WorkingDirectory: getWorkingDir(j.server),
-			SSHKeys:          sshKeyContents,
-			SSHPort:          j.server.GetSSHPort(),
-			SoftwareStack:    getSoftwareStack(j.server),
-			DatabasePassword: j.server.DatabasePassword.String(),
-			DatabaseName:     serverDefaults.DatabaseName,
-			AgentConfigPath:  "/etc/launch-agent/launch-agent.yaml",
-			AgentURL:         agentURL,
+			ServerID:             j.server.ID,
+			TeamID:               j.server.TeamID,
+			ServerName:           j.server.Name,
+			MemoryInMB:           getMemoryInMB(j.server),
+			PublicIPv4:           getPublicIP(j.server),
+			Provider:             string(j.server.Provider),
+			PublicKey:            j.server.PublicKey.String(),
+			Username:             j.server.GetUsername(),
+			Password:             j.server.Password.String(),
+			WorkingDirectory:     getWorkingDir(j.server),
+			SSHKeys:              sshKeyContents,
+			SSHPort:              j.server.GetSSHPort(),
+			ManagementSSHSources: sources,
+			SoftwareStack:        getSoftwareStack(j.server),
+			DatabasePassword:     j.server.DatabasePassword.String(),
+			DatabaseName:         serverDefaults.DatabaseName,
+			AgentConfigPath:      "/etc/launch-agent/launch-agent.yaml",
+			AgentURL:             agentURL,
 		}
 		task = tasks.ProvisionFreshServer(provisionConfig)
 	}
@@ -143,6 +155,30 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 	})
 
 	return nil
+}
+
+// Older pending enrollments already have an explicit public SSH default. Only
+// those records can take the legacy path. A missing or corrupt policy must not
+// silently generate a public SSH rule on a new server.
+func provisionSSHSources(rules []models.FirewallRule, sshPort int) ([]string, error) {
+	port := strconv.Itoa(sshPort)
+	var sources []string
+	var legacy bool
+	for _, rule := range rules {
+		if rule.IsManaged {
+			if rule.Port != port || rule.Action != types.RuleActionAllow || rule.FromIPv4 == nil {
+				return nil, fmt.Errorf("invalid managed SSH firewall rule %s for port %s", rule.ID, port)
+			}
+			sources = append(sources, *rule.FromIPv4)
+		} else if rule.Name == "ssh" && rule.Port == port && rule.Action == types.RuleActionAllow &&
+			rule.FromIPv4 != nil && *rule.FromIPv4 == "0.0.0.0" && rule.Mask != nil && *rule.Mask == "0" {
+			legacy = true
+		}
+	}
+	if legacy && len(sources) == 0 {
+		return nil, nil
+	}
+	return config.ParseManagementSSHSources(sources)
 }
 
 func (j *ProvisionServerJob) Failed(ctx context.Context, err error) {

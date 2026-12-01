@@ -8,6 +8,7 @@ services:
     environment:
       - APP_ENV=development
       - APP_PORT=8080
+      - LAUNCHCTL_SSH_MANAGEMENT_CIDRS
       - DB_DRIVER=mysql
       - DB_HOST=db
       - DB_PORT=3306

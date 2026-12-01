@@ -13,6 +13,15 @@ Manages server provisioning, configuration, and lifecycle across multiple cloud 
 - Cron job management
 - Real-time provisioning progress via WebSocket
 
+
+## SSH access during provisioning
+
+Set `LAUNCHCTL_SSH_MANAGEMENT_CIDRS` in the API environment before creating servers. Supply the actual outbound IPv4 or IPv6 addresses or CIDR ranges of every worker and terminal/API instance that connects over SSH. If these processes use NAT, supply the gateway’s outbound addresses. Server creation validates the list before allocating a provider instance.
+
+Each new server records the list at enrollment. During provisioning the worker confirms the restricted policy through a fresh SSH connection on the configured port. A failed confirmation restores the previous firewall configuration. Customers who connect directly with SSH or SFTP can add their own trusted IP or VPN range in **Networks**.
+
+Before enabling the change in production, provision a disposable server and open a dashboard terminal and run a deployment from the production management paths. These checks exercise both the terminal and deployment workers. For an egress change, allow and verify the replacement addresses on existing hosts before retiring the old addresses; changing the enrollment setting affects future servers.
+
 ## API Endpoints
 
 | Method | Endpoint | Description |

@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
@@ -72,17 +73,28 @@ func formatUfwRule(rule FirewallRuleConfig, remove bool) string {
 		parts = append(parts, "insert 1")
 	}
 
-	parts = append(parts, string(rule.Action))
+	parts = append(parts, ufwArgument(string(rule.Action)))
 
 	if rule.Protocol != "" {
-		parts = append(parts, "proto", rule.Protocol)
+		parts = append(parts, "proto", ufwArgument(rule.Protocol))
 	}
 
 	if rule.FromIP != "" {
-		parts = append(parts, "from", rule.FromIP)
+		parts = append(parts, "from", ufwArgument(rule.FromIP))
 	}
 
-	parts = append(parts, "to any port", rule.Port)
+	parts = append(parts, "to any port", ufwArgument(rule.Port))
 
 	return strings.Join(parts, " ")
+}
+
+var simpleUFWArgument = regexp.MustCompile(`^[a-zA-Z0-9_./,:-]+$`)
+
+// Keep ordinary ports, protocols and addresses readable in task logs.
+// All other values remain one literal shell argument.
+func ufwArgument(value string) string {
+	if simpleUFWArgument.MatchString(value) {
+		return value
+	}
+	return taskrunner.ShellQuote(value)
 }

@@ -41,8 +41,11 @@ type recoverySSHServer struct {
 }
 
 type recoverySSHResponse struct {
-	match  string
-	stdout string
+	match       string
+	stdout      string
+	exitCode    uint32
+	dropSession bool
+	onExec      func()
 }
 
 func newRecoverySSHServer(t *testing.T, responses ...recoverySSHResponse) *recoverySSHServer {
@@ -154,14 +157,22 @@ func (s *recoverySSHServer) serveSession(channel ssh.Channel, requests <-chan *s
 		s.commands = append(s.commands, payload.Command)
 		s.mu.Unlock()
 
+		var exitCode uint32
 		for _, response := range s.responses {
 			if strings.Contains(payload.Command, response.match) {
+				if response.onExec != nil {
+					response.onExec()
+				}
+				if response.dropSession {
+					return
+				}
+				exitCode = response.exitCode
 				_, _ = channel.Write([]byte(response.stdout))
 				break
 			}
 		}
 
-		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{exitCode}))
 		return
 	}
 }

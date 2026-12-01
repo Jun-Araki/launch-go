@@ -366,6 +366,7 @@ func convertExtensionsToResponse(installedExtensions map[string]any) []Extension
 
 // FirewallRuleResponse represents the response for a firewall rule
 type FirewallRuleResponse struct {
+	IsManaged   bool    `json:"is_managed"`
 	ID          string  `json:"id"`
 	ServerID    string  `json:"server_id"`
 	Name        string  `json:"name"`
@@ -393,6 +394,7 @@ func ToFirewallRuleResponse(rule *models.FirewallRule) FirewallRuleResponse {
 	}
 
 	return FirewallRuleResponse{
+		IsManaged:   rule.IsManaged,
 		ID:          rule.ID,
 		ServerID:    rule.ServerID,
 		Name:        rule.Name,

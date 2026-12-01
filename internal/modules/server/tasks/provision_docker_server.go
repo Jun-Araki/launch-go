@@ -46,7 +46,8 @@ type ProvisionDockerServerConfig struct {
 	AppName          string
 
 	// Firewall
-	SSHPort int
+	SSHPort              int
+	ManagementSSHSources []string
 
 	// Docker-stack
 	NetworkName    string // e.g. "launch-network"
@@ -379,20 +380,21 @@ func renderDockerProvisionStep(step types.ProvisionStep, config ProvisionDockerS
 
 	// Fall through to the shared base-hardening renderer.
 	fresh := ProvisionFreshServerConfig{
-		ServerID:         config.ServerID,
-		TeamID:           config.TeamID,
-		ServerName:       config.ServerName,
-		MemoryInMB:       config.MemoryInMB,
-		PublicIPv4:       config.PublicIPv4,
-		Provider:         config.Provider,
-		PublicKey:        config.PublicKey,
-		Username:         config.Username,
-		Password:         config.Password,
-		WorkingDirectory: config.WorkingDirectory,
-		SSHKeys:          config.SSHKeys,
-		AppURL:           config.AppURL,
-		AppName:          config.AppName,
-		SSHPort:          config.SSHPort,
+		ServerID:             config.ServerID,
+		TeamID:               config.TeamID,
+		ServerName:           config.ServerName,
+		MemoryInMB:           config.MemoryInMB,
+		PublicIPv4:           config.PublicIPv4,
+		Provider:             config.Provider,
+		PublicKey:            config.PublicKey,
+		Username:             config.Username,
+		Password:             config.Password,
+		WorkingDirectory:     config.WorkingDirectory,
+		SSHKeys:              config.SSHKeys,
+		AppURL:               config.AppURL,
+		AppName:              config.AppName,
+		SSHPort:              config.SSHPort,
+		ManagementSSHSources: config.ManagementSSHSources,
 	}
 	return renderProvisionStep(step, fresh, swapInMB, swappiness)
 }

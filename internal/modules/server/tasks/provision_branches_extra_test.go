@@ -46,7 +46,7 @@ func TestBuildProvisionStepDataDefaultsSSHPort(t *testing.T) {
 	data := buildProvisionStepData(types.ProvisionStepConfigureFirewall, provisionConfig, 2048, 35)
 	require.NotNil(t, data)
 
-	port, ok := data.(struct{ SSHPort int })
+	port, ok := data.(provisionFirewallData)
 	require.True(t, ok)
 	assert.Equal(t, 22, port.SSHPort)
 }

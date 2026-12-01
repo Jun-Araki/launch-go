@@ -51,6 +51,10 @@ const (
 	// Pipe separator chosen because OS identifiers from /etc/os-release
 	// never contain it and it survives shell echoing without quoting.
 	DetectedOS = "detected_os"
+
+	// VerifySSHFirewall requests a new SSH connection after UFW activation.
+	// Value: 32 lower-case hexadecimal digits identifying this firewall check.
+	VerifySSHFirewall = "verify_ssh_firewall"
 )
 
 // Marker represents a parsed output marker

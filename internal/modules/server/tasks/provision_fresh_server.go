@@ -2,11 +2,13 @@ package tasks
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/kkz6/launch-go/internal/config"
 	"github.com/kkz6/launch-go/internal/modules/notification/notifications"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
@@ -44,7 +46,8 @@ type ProvisionFreshServerConfig struct {
 	AppName          string
 
 	// Firewall
-	SSHPort int
+	SSHPort              int
+	ManagementSSHSources []string // nil preserves a legacy server's provisioning policy
 
 	// Software stack to install
 	SoftwareStack []types.Software
@@ -346,6 +349,35 @@ func renderProvisionStep(step types.ProvisionStep, config ProvisionFreshServerCo
 	return templates.MustRender("server", step.TemplateName(), data)
 }
 
+//go:embed provision_ssh_firewall.py
+var provisionSSHFirewall string
+
+type provisionFirewallData struct {
+	SSHPort    int
+	Restricted bool
+	Sources    []string
+	Helper     string
+	Invalid    bool
+}
+
+func provisionFirewall(port int, sources []string) provisionFirewallData {
+	if port == 0 {
+		port = 22
+	}
+	data := provisionFirewallData{SSHPort: port, Restricted: sources != nil}
+	if sources == nil {
+		return data
+	}
+	validated, err := config.ParseManagementSSHSources(sources)
+	if err != nil || port < 1 || port > 65535 || port == 80 || port == 443 {
+		data.Invalid = true
+		return data
+	}
+	data.Sources = validated
+	data.Helper = provisionSSHFirewall
+	return data
+}
+
 // buildProvisionStepData builds the template data for a provision step
 func buildProvisionStepData(step types.ProvisionStep, config ProvisionFreshServerConfig, swapInMB, swappiness int) any {
 	switch step {
@@ -356,11 +388,7 @@ func buildProvisionStepData(step types.ProvisionStep, config ProvisionFreshServe
 		}{swapInMB, swappiness}
 
 	case types.ProvisionStepConfigureFirewall:
-		sshPort := config.SSHPort
-		if sshPort == 0 {
-			sshPort = 22
-		}
-		return struct{ SSHPort int }{sshPort}
+		return provisionFirewall(config.SSHPort, config.ManagementSSHSources)
 
 	case types.ProvisionStepSetupRoot:
 		return struct {

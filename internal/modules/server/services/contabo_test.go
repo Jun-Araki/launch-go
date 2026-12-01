@@ -39,6 +39,7 @@ func (c *contaboStub) GetInstance(_ context.Context, _ providers.ContaboCredenti
 }
 
 func TestContaboConnectListAndImport(t *testing.T) {
+	t.Setenv("LAUNCHCTL_SSH_MANAGEMENT_CIDRS", "192.0.2.10,2001:db8::10")
 	signer := signedurl.GetDefaultSigner()
 	signedurl.SetDefaultSigner(signedurl.NewSigner("test-signing-secret"))
 	t.Cleanup(func() { signedurl.SetDefaultSigner(signer) })
@@ -97,7 +98,7 @@ func TestContaboConnectListAndImport(t *testing.T) {
 	require.Equal(t, 2222, server.SSHPort)
 	require.NotEmpty(t, server.ProvisionCommand)
 	var rule models.FirewallRule
-	require.NoError(t, db.First(&rule, "server_id = ? AND name = ?", server.ID, "ssh").Error)
+	require.NoError(t, db.First(&rule, "server_id = ? AND is_managed = ?", server.ID, true).Error)
 	require.Equal(t, "2222", rule.Port)
 
 	secondAccount, err := svc.CreateServerProvider(ctx, "team-a", "user", req)

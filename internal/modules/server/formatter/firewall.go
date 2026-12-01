@@ -13,6 +13,9 @@ func UfwRule(rule *models.FirewallRule) string {
 	var parts []string
 
 	parts = append(parts, rule.Action.String())
+	if rule.IsManaged {
+		parts = append(parts, "proto tcp")
+	}
 
 	if rule.FromIPv4 != nil && *rule.FromIPv4 != "" {
 		parts = append(parts, fmt.Sprintf("from %s to any port", *rule.FromIPv4))

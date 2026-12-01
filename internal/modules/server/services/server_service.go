@@ -198,26 +198,21 @@ func (s *Service) buildAndDispatchServer(ctx context.Context, teamID, userID str
 		}
 	}
 
-	if contaboInstanceKey != nil {
-		created, err := s.repos.Server().CreateContaboImport(ctx, server)
-		if err != nil {
-			return nil, fmt.Errorf("failed to import Contabo VPS: %w", err)
-		}
-		if !created {
-			return nil, fiberutil.Conflict("This Contabo VPS is already imported into this team")
-		}
-	} else if err := s.repos.Server().Create(ctx, server); err != nil {
-		return nil, fmt.Errorf("failed to create server: %w", err)
+	rules, err := defaultFirewallRules(server.GetSSHPort())
+	if err != nil {
+		return nil, err
+	}
+	created, err := s.repos.Server().CreateWithFirewallRules(ctx, server, rules)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create server and firewall rules: %w", err)
+	}
+	if !created {
+		return nil, fiberutil.Conflict("This Contabo VPS is already imported into this team")
 	}
 
 	// Create services based on server type (like Laravel's createServices)
 	if err := s.createServicesForServer(ctx, server, req); err != nil {
 		s.LogError(err, "Failed to create services for server", "server_id", server.ID)
-	}
-
-	// Create default firewall rules (SSH, HTTP, HTTPS)
-	if err := s.CreateDefaultFirewallRules(ctx, server.ID, server.GetSSHPort()); err != nil {
-		s.LogError(err, "Failed to create default firewall rules", "server_id", server.ID)
 	}
 
 	// Update progress to 15% (matches Laravel's flow)
@@ -274,7 +269,16 @@ func (s *Service) UpdateServer(ctx context.Context, id, teamID, userID string, r
 		server.AutoUpdate = *req.AutoUpdate
 	}
 
-	if req.SSHPort != nil {
+	if req.SSHPort != nil && *req.SSHPort != server.GetSSHPort() {
+		rules, err := s.repos.FirewallRule().FindByServer(ctx, id)
+		if err != nil {
+			return dto.ServerResponse{}, err
+		}
+		for _, rule := range rules {
+			if rule.IsManaged {
+				return dto.ServerResponse{}, fiberutil.Conflict("The SSH port must match the provisioned Launchctl management rule")
+			}
+		}
 		server.SSHPort = req.SSHPort
 	}
 

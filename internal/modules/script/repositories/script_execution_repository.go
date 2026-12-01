@@ -8,6 +8,7 @@ import (
 
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 
+	"github.com/kkz6/launch-go/internal/modules/script/dto"
 	"github.com/kkz6/launch-go/internal/modules/script/models"
 	"github.com/kkz6/launch-go/internal/pkg/repository"
 )
@@ -91,13 +92,21 @@ func (r *ScriptExecutionRepository) Claim(ctx context.Context, id uint64) (bool,
 }
 
 // FindVisible returns history restricted to servers in the current team.
-func (r *ScriptExecutionRepository) FindVisible(ctx context.Context, scriptID, teamID, batchID string) ([]models.ScriptExecution, error) {
+func (r *ScriptExecutionRepository) FindVisible(ctx context.Context, scriptID, teamID string, options dto.ExecutionListOptions) ([]models.ScriptExecution, error) {
 	var executions []models.ScriptExecution
 	query := r.DB.WithContext(ctx).Where("script_id = ?", scriptID).
 		Where("server_id IN (?)", r.DB.Table("servers").Select("id").Where("team_id = ?", teamID))
-	if batchID != "" {
-		query = query.Where("batch_id = ?", batchID)
+	if options.BatchID != "" {
+		query = query.Where("batch_id = ?", options.BatchID)
+	} else {
+		query = query.Limit(200)
 	}
-	err := query.Preload("Server").Order("created_at DESC").Limit(200).Find(&executions).Error
+	if options.ServerID != "" {
+		query = query.Where("server_id = ?", options.ServerID)
+	}
+	if options.Summary {
+		query = query.Omit("output")
+	}
+	err := query.Preload("Server", func(db *gorm.DB) *gorm.DB { return db.Select("id", "name") }).Order("created_at DESC, id DESC").Find(&executions).Error
 	return executions, err
 }

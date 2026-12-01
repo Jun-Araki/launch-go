@@ -23,6 +23,13 @@ type UpdateScriptRequest struct {
 	TeamID    *string                `json:"team_id,omitempty"`
 }
 
+// ExecutionListOptions controls which runs and fields are needed by an observer.
+type ExecutionListOptions struct {
+	BatchID  string
+	ServerID string
+	Summary  bool
+}
+
 // ExecuteScriptRequest represents a request to execute a script
 type ExecuteScriptRequest struct {
 	ServerIDs []string               `json:"server_ids" validate:"required,min=1"`

@@ -242,15 +242,11 @@ func (s *ScriptService) GetExecution(ctx context.Context, executionID uint64, us
 }
 
 // ListExecutions never exposes a script's output from another team.
-func (s *ScriptService) ListExecutions(ctx context.Context, scriptID, userID, teamID string, batchIDs ...string) ([]models.ScriptExecution, error) {
+func (s *ScriptService) ListExecutions(ctx context.Context, scriptID, userID, teamID string, options dto.ExecutionListOptions) ([]models.ScriptExecution, error) {
 	if _, err := s.Get(ctx, scriptID, userID, teamID); err != nil {
 		return nil, err
 	}
-	batchID := ""
-	if len(batchIDs) > 0 {
-		batchID = batchIDs[0]
-	}
-	return s.Repos().Execution().FindVisible(ctx, scriptID, teamID, batchID)
+	return s.Repos().Execution().FindVisible(ctx, scriptID, teamID, options)
 }
 
 func scriptAccessible(script *models.Script, userID, teamID string) bool {

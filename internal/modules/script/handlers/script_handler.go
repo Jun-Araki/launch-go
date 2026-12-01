@@ -21,7 +21,7 @@ func NewScriptHandler(service *services.ScriptService) *ScriptHandler {
 
 // List returns all scripts accessible to the user
 func (h *ScriptHandler) List(r *fiberutil.Request) error {
-	scripts, err := h.service.List(r.Context(), r.UserID, r.TeamID)
+	scripts, err := h.service.List(r.UserContext(), r.UserID, r.TeamID)
 	if err != nil {
 		return fiberutil.HandleError(r.Ctx, err)
 	}
@@ -35,7 +35,7 @@ func (h *ScriptHandler) List(r *fiberutil.Request) error {
 func (h *ScriptHandler) Show(r *fiberutil.Request) error {
 	scriptID := r.Params("id")
 
-	script, err := h.service.Get(r.Context(), scriptID, r.UserID, r.TeamID)
+	script, err := h.service.Get(r.UserContext(), scriptID, r.UserID, r.TeamID)
 	if err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(r.Ctx, "Script not found")
@@ -67,7 +67,7 @@ func (h *ScriptHandler) Create(r *fiberutil.Request, req *dto.CreateScriptReques
 func (h *ScriptHandler) Update(r *fiberutil.Request, req *dto.UpdateScriptRequest) error {
 	scriptID := r.Params("id")
 
-	script, err := h.service.Update(r.Context(), scriptID, r.UserID, r.TeamID, req)
+	script, err := h.service.Update(r.UserContext(), scriptID, r.UserID, r.TeamID, req)
 	if err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(r.Ctx, "Script not found")
@@ -83,7 +83,7 @@ func (h *ScriptHandler) Update(r *fiberutil.Request, req *dto.UpdateScriptReques
 func (h *ScriptHandler) Delete(r *fiberutil.Request) error {
 	scriptID := r.Params("id")
 
-	if err := h.service.Delete(r.Context(), scriptID, r.UserID, r.TeamID); err != nil {
+	if err := h.service.Delete(r.UserContext(), scriptID, r.UserID, r.TeamID); err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(r.Ctx, "Script not found")
 		}
@@ -98,7 +98,7 @@ func (h *ScriptHandler) Delete(r *fiberutil.Request) error {
 func (h *ScriptHandler) Execute(r *fiberutil.Request, req *dto.ExecuteScriptRequest) error {
 	scriptID := r.Params("id")
 
-	result, err := h.service.Execute(r.Context(), scriptID, r.UserID, r.TeamID, req)
+	result, err := h.service.Execute(r.UserContext(), scriptID, r.UserID, r.TeamID, req)
 	if err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(r.Ctx, "Script not found")
@@ -114,7 +114,7 @@ func (h *ScriptHandler) Execute(r *fiberutil.Request, req *dto.ExecuteScriptRequ
 func (h *ScriptHandler) ListExecutions(r *fiberutil.Request) error {
 	scriptID := r.Params("id")
 
-	executions, err := h.service.ListExecutions(r.UserContext(), scriptID, r.UserID, r.TeamID, r.Ctx.Query("batch_id"))
+	executions, err := h.service.ListExecutions(r.UserContext(), scriptID, r.UserID, r.TeamID, dto.ExecutionListOptions{BatchID: r.Query("batch_id"), ServerID: r.Query("server_id"), Summary: r.QueryBool("summary")})
 	if err != nil {
 		if fiberutil.IsNotFound(err) {
 			return fiberutil.RespondNotFound(r.Ctx, "Script not found")

@@ -49,6 +49,8 @@ Authenticated requests use the normal bearer token and active `X-Team-ID`.
 | GET | `/api/scripts/:id/executions` | Execution history scoped to the active team |
 | GET | `/api/script-executions/:id` | An accessible execution and its current output |
 
+Pass `summary=true` to omit transcripts from the history list and `server_id` to filter that list before the 200-run limit. Fetch the selected run by ID to read its output. A `batch_id` query returns all accessible runs in that batch.
+
 Create/update fields:
 
 ```json

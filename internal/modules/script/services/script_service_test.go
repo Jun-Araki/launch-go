@@ -77,10 +77,19 @@ func TestExecutionAccessAndHistoryAreRestrictedToCurrentTeam(t *testing.T) {
 	require.True(t, fiberutil.IsNotFound(err))
 	_, err = svc.GetExecution(context.Background(), 1, "stranger", "team")
 	require.True(t, fiberutil.IsNotFound(err))
-	history, err := svc.ListExecutions(context.Background(), "personal", "author", "team", "batch-1")
+	history, err := svc.ListExecutions(context.Background(), "personal", "author", "team", dto.ExecutionListOptions{BatchID: "batch-1"})
 	require.NoError(t, err)
 	require.Len(t, history, 1)
 	require.Equal(t, uint64(1), history[0].ID)
+	require.Equal(t, "team output", *history[0].Output)
+	history, err = svc.ListExecutions(context.Background(), "personal", "author", "team", dto.ExecutionListOptions{ServerID: "server", Summary: true})
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	require.Nil(t, history[0].Output)
+	require.Equal(t, "web", history[0].Server.Name)
+	history, err = svc.ListExecutions(context.Background(), "personal", "author", "team", dto.ExecutionListOptions{ServerID: "other-server", Summary: true})
+	require.NoError(t, err)
+	require.Empty(t, history)
 }
 
 func TestExecuteValidatesEveryTargetBeforeCreatingRecords(t *testing.T) {

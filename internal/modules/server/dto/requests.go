@@ -2,23 +2,33 @@ package dto
 
 // CreateServerRequest represents the request body for creating a server
 type CreateServerRequest struct {
-	Name            string   `json:"name" validate:"required,min=2,max=255"`
-	Description     *string  `json:"description" validate:"omitempty,max=1000"`
-	Provider        string   `json:"provider" validate:"required,oneof=digitalocean hetzner linode vultr aws custom_server"`
-	Type            string   `json:"type" validate:"required,oneof=php database loadbalancer docker"`
-	OperatingSystem string   `json:"operating_system" validate:"omitempty,oneof=ubuntu_22 ubuntu_24"`
-	Region          string   `json:"region" validate:"required_unless=Provider custom_server"`
-	Size            string   `json:"size" validate:"required_unless=Provider custom_server"`
-	PHPVersion      string   `json:"php_version" validate:"omitempty,oneof=none php56 php70 php71 php72 php73 php74 php80 php81 php82 php83 php84"`
-	DatabaseType    string   `json:"database_type" validate:"omitempty,oneof=none mysql80 postgresql16"`
-	CredentialID    string   `json:"credential_id" validate:"required_unless=Provider custom_server,omitempty,ulid"`
-	SSHKeyIDs       []string `json:"ssh_key_ids" validate:"omitempty"`
-	InstallAgent    *bool    `json:"install_agent"`
+	Name                string                      `json:"name" validate:"required,min=2,max=255"`
+	Description         *string                     `json:"description" validate:"omitempty,max=1000"`
+	Provider            string                      `json:"provider" validate:"required,oneof=digitalocean hetzner linode vultr aws custom_server"`
+	Type                string                      `json:"type" validate:"required,oneof=php database loadbalancer docker"`
+	OperatingSystem     string                      `json:"operating_system" validate:"omitempty,oneof=ubuntu_22 ubuntu_24"`
+	Region              string                      `json:"region" validate:"required_unless=Provider custom_server"`
+	Size                string                      `json:"size" validate:"required_unless=Provider custom_server"`
+	PHPVersion          string                      `json:"php_version" validate:"omitempty,oneof=none php56 php70 php71 php72 php73 php74 php80 php81 php82 php83 php84"`
+	DatabaseType        string                      `json:"database_type" validate:"omitempty,oneof=none mysql80 postgresql16"`
+	CredentialID        string                      `json:"credential_id" validate:"required_unless=Provider custom_server,omitempty,ulid"`
+	SSHKeyIDs           []string                    `json:"ssh_key_ids" validate:"omitempty"`
+	InstallAgent        *bool                       `json:"install_agent"`
+	ProvisioningScripts []ProvisioningScriptRequest `json:"provisioning_scripts" validate:"omitempty,max=20,dive"`
 
 	// For custom servers (key pair is auto-generated, not user-provided)
 	IP      string `json:"ip" validate:"required_if=Provider custom_server,omitempty,ip"`
 	SSHPort int    `json:"port" validate:"omitempty,min=1,max=65535"`
 	SSHUser string `json:"ssh_user" validate:"omitempty,max=100"`
+}
+
+// ProvisioningScriptRequest selects a saved script or supplies an inline Bash
+// script. Saved content is copied when the server is created.
+type ProvisioningScriptRequest struct {
+	ScriptID string `json:"script_id" validate:"omitempty,ulid"`
+	Name     string `json:"name" validate:"omitempty,max=255"`
+	RunAs    string `json:"run_as" validate:"omitempty,oneof=root local"`
+	Content  string `json:"content" validate:"omitempty,max=262144"`
 }
 
 // UpdateServerRequest represents the request body for updating a server
@@ -85,19 +95,23 @@ type UpdateFirewallRuleRequest struct {
 
 // CreateCronRequest represents the request body for creating a cron job
 type CreateCronRequest struct {
-	User       string  `json:"user" validate:"omitempty,max=100"`
-	Expression string  `json:"expression" validate:"required,max=100"`
-	Command    string  `json:"command" validate:"required"`
-	Frequency  *string `json:"frequency" validate:"omitempty,max=100"`
-	SiteID     *string `json:"site_id" validate:"omitempty,ulid"`
+	User          string  `json:"user" validate:"omitempty,max=100"`
+	Expression    string  `json:"expression" validate:"required,max=100"`
+	Command       string  `json:"command"`
+	ScriptID      *string `json:"script_id" validate:"omitempty,ulid"`
+	ScriptContent *string `json:"script_content"`
+	Frequency     *string `json:"frequency" validate:"omitempty,max=100"`
+	SiteID        *string `json:"site_id" validate:"omitempty,ulid"`
 }
 
 // UpdateCronRequest represents the request body for updating a cron job
 type UpdateCronRequest struct {
-	User       *string `json:"user" validate:"omitempty,max=100"`
-	Expression *string `json:"expression" validate:"omitempty,max=100"`
-	Command    *string `json:"command"`
-	Frequency  *string `json:"frequency" validate:"omitempty,max=100"`
+	User          *string `json:"user" validate:"omitempty,max=100"`
+	Expression    *string `json:"expression" validate:"omitempty,max=100"`
+	Command       *string `json:"command"`
+	ScriptID      *string `json:"script_id" validate:"omitempty,ulid"`
+	ScriptContent *string `json:"script_content"`
+	Frequency     *string `json:"frequency" validate:"omitempty,max=100"`
 }
 
 // CreateDaemonRequest represents the request body for creating a daemon

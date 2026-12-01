@@ -266,7 +266,7 @@ func (d *Dispatcher) runRemote(ctx context.Context, pt *PendingTask) (*TaskResul
 		_ = sshClient.Close()
 		return nil, err
 	}
-	if err := sshClient.Upload(ctx, []byte(script), taskPaths.Script, 0755); err != nil {
+	if err := sshClient.Upload(ctx, []byte(script), taskPaths.Script, 0700); err != nil {
 		cleanupSecrets()
 		_ = sshClient.Close()
 		return nil, fmt.Errorf("failed to upload script: %w", err)
@@ -310,6 +310,9 @@ func (d *Dispatcher) runRemoteForeground(
 	taskPaths paths.TaskPaths,
 	startTime time.Time,
 ) (*TaskResult, error) {
+	if client, ok := client.(foregroundOutputClient); ok && pt.GetOnOutput() != nil {
+		return d.runRemoteForegroundStream(ctx, client, pt, taskPaths, startTime)
+	}
 	timeout := int(pt.Task.Timeout().Seconds())
 
 	// Run with timeout and tee output

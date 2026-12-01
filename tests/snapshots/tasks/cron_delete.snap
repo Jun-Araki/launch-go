@@ -1,9 +1,5 @@
 #!/bin/bash
 set -euo pipefail
 
-if [ -f "/etc/cron.d/backup-job" ]; then
-    rm -f "/etc/cron.d/backup-job"
-    echo "Cron file deleted successfully"
-else
-    echo "Cron file does not exist, skipping"
-fi
+rm -f -- '/etc/cron.d/backup-job'
+echo "Cron file deleted successfully"

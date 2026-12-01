@@ -47,7 +47,9 @@ type ProvisionFreshServerConfig struct {
 	SSHPort int
 
 	// Software stack to install
-	SoftwareStack []types.Software
+	SoftwareStack  []types.Software
+	SetupScripts   []models.ProvisioningScript
+	CompletedSteps []string
 
 	// Database config (for MySQL or PostgreSQL)
 	DatabasePassword string
@@ -100,7 +102,7 @@ func ProvisionFreshServer(config ProvisionFreshServerConfig) *ProvisionFreshServ
 
 	// Calculate total steps for progress tracking
 	provisionSteps := types.ForFreshServer()
-	totalSteps := len(provisionSteps) + len(config.SoftwareStack)
+	totalSteps := len(provisionSteps) + len(config.SoftwareStack) + len(config.SetupScripts)
 	currentStep := 0
 
 	// Helper to calculate progress percentage
@@ -146,6 +148,8 @@ func ProvisionFreshServer(config ProvisionFreshServerConfig) *ProvisionFreshServ
 		scriptBuilder.WriteString(markers.BashEchoProgress(calcProgress()) + "\n")
 	}
 
+	appendProvisioningScripts(&scriptBuilder, config.SetupScripts, config.CompletedSteps, config.Username, &currentStep, totalSteps)
+
 	// 4. Final cleanup — restore the apt timer units we masked at the
 	// start so the live server resumes automatic updates.
 	scriptBuilder.WriteString("\n# === Final Cleanup ===\n")
@@ -159,7 +163,7 @@ func ProvisionFreshServer(config ProvisionFreshServerConfig) *ProvisionFreshServ
 		BaseTask: taskrunner.NewBaseTask(
 			taskrunner.WithName("Provision Fresh Server"),
 			taskrunner.WithScript(scriptBuilder.String()),
-			taskrunner.WithTimeoutSeconds(15*60),
+			taskrunner.WithTimeoutSeconds(provisioningTimeout(len(config.SetupScripts))),
 		),
 		callback: provisionCallbackData{
 			ServerID:       config.ServerID,

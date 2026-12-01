@@ -15,12 +15,15 @@ type Cron struct {
 	basemodels.BaseModel
 	basemodels.InstallableModel
 	basemodels.ServerScoped
-	SiteID     *string                `gorm:"column:site_id;type:char(26);index" json:"site_id,omitempty"`
-	User       string                 `gorm:"type:varchar(255);not null" json:"user"`
-	Expression string                 `gorm:"type:varchar(255);not null" json:"expression"`
-	Command    dbtype.EncryptedString `gorm:"type:longtext;not null" json:"-"`
-	Frequency  string                 `gorm:"type:varchar(255);not null" json:"frequency"`
-	Hidden     bool                   `gorm:"type:tinyint(1);not null;default:0" json:"hidden"`
+	SiteID        *string                `gorm:"column:site_id;type:char(26);index" json:"site_id,omitempty"`
+	User          string                 `gorm:"type:varchar(255);not null" json:"user"`
+	Expression    string                 `gorm:"type:varchar(255);not null" json:"expression"`
+	Command       dbtype.EncryptedString `gorm:"type:longtext;not null" json:"-"`
+	ScriptID      *string                `gorm:"column:script_id;type:char(26);index" json:"script_id,omitempty"`
+	ScriptName    string                 `gorm:"type:varchar(255);not null;default:''" json:"script_name"`
+	ScriptContent dbtype.EncryptedString `gorm:"type:longtext" json:"-"`
+	Frequency     string                 `gorm:"type:varchar(255);not null" json:"frequency"`
+	Hidden        bool                   `gorm:"type:tinyint(1);not null;default:0" json:"hidden"`
 
 	// Relations
 	Server *Server `gorm:"foreignKey:ServerID;references:ID" json:"server,omitempty"`
@@ -45,6 +48,22 @@ func (Cron) TableName() string {
 // Path returns the path to the cron file
 func (c *Cron) Path() string {
 	return fmt.Sprintf("/etc/cron.d/cron-%s", c.ID)
+}
+
+// ScriptPath returns the managed script snapshot location. It deliberately does
+// not depend on the selected Unix user, so user changes cannot orphan scripts.
+func (c *Cron) ScriptPath() string {
+	return fmt.Sprintf("/var/lib/launchctl/cron/%s.sh", c.ID)
+}
+
+func (c *Cron) Source() string {
+	if c.ScriptID != nil {
+		return "saved_script"
+	}
+	if c.ScriptContent.String() != "" {
+		return "inline_script"
+	}
+	return "command"
 }
 
 // GetLogPath returns the path to the cron log file

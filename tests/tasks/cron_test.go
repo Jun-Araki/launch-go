@@ -24,7 +24,7 @@ func TestUploadCron_GeneratesCorrectScript(t *testing.T) {
 		ScriptContains(config.LogPath).
 		ScriptContains("chmod 644").
 		ScriptContains("mkdir -p").
-		ScriptContains("chown launcher:launcher").
+		ScriptContains("RUN_USER='launcher'").
 		ScriptMatches("tasks/cron_upload")
 }
 
@@ -40,7 +40,7 @@ func TestUploadCron_DifferentUser(t *testing.T) {
 
 	testutil.AssertTask(t, task).
 		HasName("Upload Cron File").
-		ScriptContains("chown deploy:deploy")
+		ScriptContains("RUN_USER='deploy'")
 }
 
 func TestDeleteCron_GeneratesCorrectScript(t *testing.T) {
@@ -54,6 +54,5 @@ func TestDeleteCron_GeneratesCorrectScript(t *testing.T) {
 		HasName("Delete Cron File").
 		ScriptContains(config.Path).
 		ScriptContains("rm -f").
-		ScriptContains("if [ -f").
 		ScriptMatches("tasks/cron_delete")
 }

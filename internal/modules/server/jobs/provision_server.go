@@ -7,6 +7,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/kkz6/launch-go/internal/config"
+	scriptsupport "github.com/kkz6/launch-go/internal/modules/script/support"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/tasks"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
@@ -64,6 +65,7 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 	agentURL := generateAgentPulseURL(j.server.ID)
 
 	serverDefaults := config.ServerDefaults()
+	setupScripts := interpolateProvisioningScripts(j.server)
 
 	// Branch on server type — docker servers run the docker provisioning task,
 	// everything else uses the existing fresh-server (PHP-stack) task.
@@ -86,6 +88,8 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 			RootDir:          tasks.DockerRootDir,
 			TraefikVersion:   tasks.TraefikVersion,
 			TraefikContainer: tasks.TraefikContainerName,
+			SetupScripts:     setupScripts,
+			CompletedSteps:   j.server.CompletedProvisionSteps,
 		}
 		task = tasks.ProvisionDockerServer(dockerConfig)
 	} else {
@@ -107,6 +111,8 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 			DatabaseName:     serverDefaults.DatabaseName,
 			AgentConfigPath:  "/etc/launch-agent/launch-agent.yaml",
 			AgentURL:         agentURL,
+			SetupScripts:     setupScripts,
+			CompletedSteps:   j.server.CompletedProvisionSteps,
 		}
 		task = tasks.ProvisionFreshServer(provisionConfig)
 	}
@@ -143,6 +149,17 @@ func (j *ProvisionServerJob) Handle(ctx context.Context) error {
 	})
 
 	return nil
+}
+
+// Expand variables after the provider assigned the host's IP, without changing
+// the immutable request snapshot used by subsequent retries.
+func interpolateProvisioningScripts(server *models.Server) []models.ProvisioningScript {
+	scripts := make([]models.ProvisioningScript, len(server.ProvisioningScripts))
+	copy(scripts, server.ProvisioningScripts)
+	for i := range scripts {
+		scripts[i].Content = scriptsupport.InterpolateVariables(scripts[i].Content, server)
+	}
+	return scripts
 }
 
 func (j *ProvisionServerJob) Failed(ctx context.Context, err error) {

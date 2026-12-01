@@ -132,6 +132,11 @@ func (s *Service) buildAndDispatchServer(ctx context.Context, teamID, userID str
 		}
 	}
 
+	provisioningScripts, err := s.snapshotProvisioningScripts(ctx, teamID, userID, req.ProvisioningScripts)
+	if err != nil {
+		return nil, err
+	}
+
 	privateKey, publicKey, err := GenerateSSHKeyPair()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate SSH key pair: %w", err)
@@ -157,18 +162,19 @@ func (s *Service) buildAndDispatchServer(ctx context.Context, teamID, userID str
 	}
 
 	server := &models.Server{
-		Name:             req.Name,
-		Description:      req.Description,
-		Provider:         provider,
-		Type:             &serverTypeStr,
-		OperatingSystem:  &osStr,
-		Status:           initialStatus,
-		SSHPort:          &defaultSSHPort,
-		Username:         &defaultUsername,
-		Password:         dbtype.EncryptedString(password),
-		DatabasePassword: dbtype.EncryptedString(databasePassword),
-		PrivateKey:       dbtype.EncryptedString(privateKey),
-		PublicKey:        dbtype.EncryptedString(publicKey),
+		Name:                req.Name,
+		Description:         req.Description,
+		Provider:            provider,
+		Type:                &serverTypeStr,
+		OperatingSystem:     &osStr,
+		Status:              initialStatus,
+		SSHPort:             &defaultSSHPort,
+		Username:            &defaultUsername,
+		Password:            dbtype.EncryptedString(password),
+		DatabasePassword:    dbtype.EncryptedString(databasePassword),
+		PrivateKey:          dbtype.EncryptedString(privateKey),
+		PublicKey:           dbtype.EncryptedString(publicKey),
+		ProvisioningScripts: provisioningScripts,
 	}
 	server.TeamID = teamID
 	server.UserID = userID

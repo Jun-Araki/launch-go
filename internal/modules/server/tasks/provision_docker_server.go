@@ -46,7 +46,9 @@ type ProvisionDockerServerConfig struct {
 	AppName          string
 
 	// Firewall
-	SSHPort int
+	SSHPort        int
+	SetupScripts   []models.ProvisioningScript
+	CompletedSteps []string
 
 	// Docker-stack
 	NetworkName    string // e.g. "launch-network"
@@ -137,7 +139,7 @@ func ProvisionDockerServer(config ProvisionDockerServerConfig) *ProvisionDockerS
 	swappiness := calculateSwappiness(config.MemoryInMB)
 
 	provisionSteps := types.ForDockerServer()
-	totalSteps := len(provisionSteps)
+	totalSteps := len(provisionSteps) + len(config.SetupScripts)
 	currentStep := 0
 
 	calcProgress := func() int {
@@ -162,6 +164,8 @@ func ProvisionDockerServer(config ProvisionDockerServerConfig) *ProvisionDockerS
 		scriptBuilder.WriteString(markers.BashEchoProgress(calcProgress()) + "\n")
 	}
 
+	appendProvisioningScripts(&scriptBuilder, config.SetupScripts, config.CompletedSteps, config.Username, &currentStep, totalSteps)
+
 	// 3. Final cleanup. Restore the systemd units we masked at the start
 	// so unattended-upgrades resumes on the live server.
 	scriptBuilder.WriteString("\n# === Final Cleanup ===\n")
@@ -175,7 +179,7 @@ func ProvisionDockerServer(config ProvisionDockerServerConfig) *ProvisionDockerS
 		BaseTask: taskrunner.NewBaseTask(
 			taskrunner.WithName("Provision Docker Server"),
 			taskrunner.WithScript(scriptBuilder.String()),
-			taskrunner.WithTimeoutSeconds(15*60),
+			taskrunner.WithTimeoutSeconds(provisioningTimeout(len(config.SetupScripts))),
 		),
 		callback: provisionDockerCallbackData{
 			ServerID:       config.ServerID,

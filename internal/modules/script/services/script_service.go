@@ -3,13 +3,18 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/oklog/ulid/v2"
+	"gorm.io/gorm"
 
 	"github.com/kkz6/launch-go/internal/modules/script/dto"
 	"github.com/kkz6/launch-go/internal/modules/script/jobs"
 	"github.com/kkz6/launch-go/internal/modules/script/models"
 	servermodels "github.com/kkz6/launch-go/internal/modules/server/models"
+	servertypes "github.com/kkz6/launch-go/internal/modules/server/types"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 )
 
@@ -38,7 +43,7 @@ func (s *ScriptService) Get(ctx context.Context, scriptID, userID, teamID string
 	}
 
 	// Check access
-	if script.UserID != userID && (script.TeamID == nil || *script.TeamID != teamID) {
+	if !scriptAccessible(script, userID, teamID) {
 		return nil, fiberutil.NotFound()
 	}
 
@@ -47,6 +52,9 @@ func (s *ScriptService) Get(ctx context.Context, scriptID, userID, teamID string
 
 // Create creates a new script
 func (s *ScriptService) Create(ctx context.Context, userID string, req *dto.CreateScriptRequest) (*models.Script, error) {
+	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Content) == "" {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "Script name and content are required")
+	}
 	script := &models.Script{
 		UserID:  userID,
 		TeamID:  req.TeamID,
@@ -71,9 +79,15 @@ func (s *ScriptService) Update(ctx context.Context, scriptID, userID, teamID str
 
 	// Only owner can update
 	if script.UserID != userID {
-		return nil, fmt.Errorf("only the script owner can update it")
+		return nil, fiber.NewError(fiber.StatusForbidden, "Only the script owner can update it")
 	}
 
+	if req.TeamID != nil && *req.TeamID != teamID {
+		return nil, fiber.NewError(fiber.StatusForbidden, "Scripts can only be shared with the current team")
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" || req.Content != nil && strings.TrimSpace(*req.Content) == "" {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "Script name and content cannot be empty")
+	}
 	updates := make(map[string]any)
 	if req.Name != nil {
 		updates["name"] = *req.Name
@@ -87,7 +101,7 @@ func (s *ScriptService) Update(ctx context.Context, scriptID, userID, teamID str
 		updates["content"] = *req.Content
 	}
 
-	if req.TeamID != nil {
+	if req.TeamIDSet || req.TeamID != nil {
 		updates["team_id"] = req.TeamID
 	}
 
@@ -109,9 +123,16 @@ func (s *ScriptService) Delete(ctx context.Context, scriptID, userID, teamID str
 
 	// Only owner can delete
 	if script.UserID != userID {
-		return fmt.Errorf("only the script owner can delete it")
+		return fiber.NewError(fiber.StatusForbidden, "Only the script owner can delete it")
 	}
 
+	var active int64
+	if err := s.DB().WithContext(ctx).Model(&models.ScriptExecution{}).Where("script_id = ? AND status IN ?", scriptID, []models.ExecutionStatus{models.ExecutionStatusPending, models.ExecutionStatusRunning}).Count(&active).Error; err != nil {
+		return err
+	}
+	if active > 0 {
+		return fiber.NewError(fiber.StatusConflict, "Wait for active executions to finish before deleting this script")
+	}
 	return s.Repos().Script().Delete(ctx, scriptID)
 }
 
@@ -122,18 +143,27 @@ func (s *ScriptService) Execute(ctx context.Context, scriptID, userID, teamID st
 		return nil, err
 	}
 
+	if len(req.ServerIDs) == 0 {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "Select at least one server")
+	}
 	// Validate servers exist and user has access, store them for later use
 	servers := make(map[string]*servermodels.Server)
 	for _, serverID := range req.ServerIDs {
+		if _, exists := servers[serverID]; exists {
+			return nil, fiber.NewError(fiber.StatusBadRequest, "Each server can only be selected once")
+		}
 		server, err := s.ServerRepos().Server().FindByID(ctx, serverID)
 		if err != nil {
-			return nil, fmt.Errorf("server %s not found", serverID)
+			return nil, fiberutil.NotFound()
 		}
 
 		if server.TeamID != teamID {
-			return nil, fmt.Errorf("server %s not accessible", serverID)
+			return nil, fiberutil.NotFound()
 		}
 
+		if !server.IsProvisioned() || !server.Connected || server.Status != servertypes.ServerStatusRunning {
+			return nil, fiber.NewError(fiber.StatusBadRequest, fmt.Sprintf("Server %s must be connected and provisioned before running scripts", server.Name))
+		}
 		servers[serverID] = server
 	}
 
@@ -146,32 +176,45 @@ func (s *ScriptService) Execute(ctx context.Context, scriptID, userID, teamID st
 		runAs = *req.RunAs
 	}
 
-	// Create execution records and dispatch jobs
-	var executions []*dto.ScriptExecutionResponse
-
-	for _, serverID := range req.ServerIDs {
-		execution := &models.ScriptExecution{
-			ScriptID: scriptID,
-			ServerID: serverID,
-			BatchID:  &batchID,
-			RunAs:    &runAs,
-			Status:   models.ExecutionStatusPending,
-			Server:   servers[serverID],
+	// Create the whole batch before dispatching anything. If persistence fails,
+	// callers can safely retry without an invisible partial batch already running.
+	records := make([]*models.ScriptExecution, 0, len(req.ServerIDs))
+	if err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, serverID := range req.ServerIDs {
+			execution := &models.ScriptExecution{
+				ScriptID: scriptID, ServerID: serverID, BatchID: &batchID,
+				RunAs: &runAs, Status: models.ExecutionStatusPending, Server: servers[serverID],
+			}
+			if err := tx.Omit("Server", "Script").Create(execution).Error; err != nil {
+				return err
+			}
+			records = append(records, execution)
 		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("failed to create execution batch: %w", err)
+	}
+	executions := make([]*dto.ScriptExecutionResponse, 0, len(records))
+	for _, execution := range records {
+		serverID := execution.ServerID
 
-		if err := s.Repos().Execution().Create(ctx, execution); err != nil {
-			return nil, fmt.Errorf("failed to create execution record: %w", err)
+		// Persist failures too so every requested target has an honest terminal state.
+		task, dispatchErr := jobs.NewExecuteScriptTask(execution.ID, scriptID, serverID, teamID, script)
+		if dispatchErr == nil {
+			if s.Queue == nil {
+				dispatchErr = fmt.Errorf("script worker queue is unavailable")
+			} else {
+				dispatchErr = s.EnqueueTask(task)
+			}
 		}
-
-		// Dispatch job
-		task, err := jobs.NewExecuteScriptTask(execution.ID, scriptID, serverID, teamID)
-		if err != nil {
-			s.LogError(err, "Failed to create execute script task")
-			continue
-		}
-
-		if err := s.EnqueueTask(task); err != nil {
-			s.LogError(err, "Failed to enqueue execute script job")
+		if dispatchErr != nil {
+			message, finished := "Failed to queue script: "+dispatchErr.Error(), time.Now()
+			execution.Status, execution.Output, execution.FinishedAt = models.ExecutionStatusFailed, &message, &finished
+			if err := s.Repos().Execution().UpdateFields(context.WithoutCancel(ctx), execution.ID, map[string]any{
+				"status": execution.Status, "output": message, "finished_at": finished,
+			}); err != nil {
+				return nil, fmt.Errorf("record dispatch failure: %w", err)
+			}
 		}
 
 		executions = append(executions, dto.ToExecutionResponse(execution))
@@ -184,21 +227,31 @@ func (s *ScriptService) Execute(ctx context.Context, scriptID, userID, teamID st
 }
 
 // GetExecution returns a single execution
-func (s *ScriptService) GetExecution(ctx context.Context, executionID uint64) (*models.ScriptExecution, error) {
-	return s.Repos().Execution().FindByID(ctx, executionID)
+func (s *ScriptService) GetExecution(ctx context.Context, executionID uint64, userID, teamID string) (*models.ScriptExecution, error) {
+	execution, err := s.Repos().Execution().FindByID(ctx, executionID)
+	if err != nil {
+		return nil, err
+	}
+	if execution.Server == nil || execution.Server.TeamID != teamID {
+		return nil, fiberutil.NotFound()
+	}
+	if _, err := s.Get(ctx, execution.ScriptID, userID, teamID); err != nil {
+		return nil, err
+	}
+	return execution, nil
 }
 
-// ListExecutions returns all executions for a script
-func (s *ScriptService) ListExecutions(ctx context.Context, scriptID, userID, teamID string) ([]models.ScriptExecution, error) {
-	// Verify access to script
+// ListExecutions never exposes a script's output from another team.
+func (s *ScriptService) ListExecutions(ctx context.Context, scriptID, userID, teamID string, options dto.ExecutionListOptions) ([]models.ScriptExecution, error) {
 	if _, err := s.Get(ctx, scriptID, userID, teamID); err != nil {
 		return nil, err
 	}
-
-	return s.Repos().Execution().FindByScript(ctx, scriptID)
+	return s.Repos().Execution().FindVisible(ctx, scriptID, teamID, options)
 }
 
-// GetBatchExecutions returns all executions in a batch
-func (s *ScriptService) GetBatchExecutions(ctx context.Context, batchID string) ([]models.ScriptExecution, error) {
-	return s.Repos().Execution().FindByBatch(ctx, batchID)
+func scriptAccessible(script *models.Script, userID, teamID string) bool {
+	if script.TeamID != nil && *script.TeamID != "" {
+		return *script.TeamID == teamID
+	}
+	return script.UserID == userID
 }

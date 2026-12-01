@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	scriptsupport "github.com/kkz6/launch-go/internal/modules/script/support"
 
 	"github.com/hibiken/asynq"
 
@@ -39,13 +40,19 @@ func (j *InstallCronJob) Handle(ctx context.Context) error {
 		return fmt.Errorf("failed to find cron: %w", err)
 	}
 
+	if j.cron.IsUninstalling() {
+		return nil
+	}
 	contents := formatter.CronFileContents(j.cron)
 
 	task := tasks.UploadCron(tasks.UploadCronConfig{
-		Path:     j.cron.Path(),
-		Contents: contents,
-		LogPath:  j.cron.GetLogPath(),
-		User:     j.cron.User,
+		Path:              j.cron.Path(),
+		Contents:          contents,
+		LogPath:           j.cron.GetLogPath(),
+		User:              j.cron.User,
+		ScriptPath:        j.cron.ScriptPath(),
+		ScriptContent:     scriptsupport.InterpolateVariables(j.cron.ScriptContent.String(), j.cron.Server),
+		ElevatePrivileges: j.cron.Server.RootUsername() != "root",
 	})
 
 	result, err := j.Deps.RunTask(j.cron.Server, task).
@@ -70,7 +77,6 @@ func (j *InstallCronJob) Handle(ctx context.Context) error {
 	j.Deps.Logger.Info().
 		Str("cron_id", j.cron.ID).
 		Str("server_id", j.cron.ServerID).
-		Str("command", j.cron.Command.String()).
 		Msg("cron installed successfully")
 
 	j.Deps.BroadcastServerEvent(j.cron.Server, "cron.installed", map[string]any{

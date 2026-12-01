@@ -42,7 +42,7 @@ func (r *ScriptRepository) FindByUserOrTeam(ctx context.Context, userID, teamID 
 	var scripts []models.Script
 
 	err := r.DB.WithContext(ctx).
-		Where("user_id = ? OR team_id = ?", userID, teamID).
+		Where("(user_id = ? AND (team_id IS NULL OR team_id = '')) OR (team_id = ? AND team_id <> '')", userID, teamID).
 		Order("name ASC").
 		Find(&scripts).Error
 
@@ -67,7 +67,7 @@ func (r *ScriptRepository) CanAccess(ctx context.Context, scriptID, userID, team
 
 	err := r.DB.WithContext(ctx).
 		Model(&models.Script{}).
-		Where("id = ? AND (user_id = ? OR team_id = ?)", scriptID, userID, teamID).
+		Where("id = ? AND ((user_id = ? AND (team_id IS NULL OR team_id = '')) OR (team_id = ? AND team_id <> ''))", scriptID, userID, teamID).
 		Count(&count).Error
 
 	return count > 0, err

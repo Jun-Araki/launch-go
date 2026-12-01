@@ -17,7 +17,7 @@ func (m *Module) RegisterRoutes(router fiber.Router, authMiddleware fiber.Handle
 	scripts := router.Group("/scripts", authMiddleware, middleware.TeamScope(), middleware.VerifySubscription())
 	{
 		scripts.Get("/", fiberutil.Handler(handler.List))
-		scripts.Post("/", middleware.Can("script.create"), fiberutil.Validate(handler.Create))
+		scripts.Post("/", middleware.Can("script.create"), fiberutil.Bind(handler.Create))
 		scripts.Get("/:id", fiberutil.Handler(handler.Show))
 		scripts.Put("/:id", middleware.Can("script.update"), fiberutil.Bind(handler.Update))
 		scripts.Delete("/:id", middleware.Can("script.delete"), fiberutil.Handler(handler.Delete))
@@ -30,6 +30,6 @@ func (m *Module) RegisterRoutes(router fiber.Router, authMiddleware fiber.Handle
 	// Execution routes (for fetching individual executions)
 	executions := router.Group("/script-executions", authMiddleware, middleware.TeamScope(), middleware.VerifySubscription())
 	{
-		executions.Get("/:id", handler.GetExecution)
+		executions.Get("/:id", fiberutil.Handler(handler.GetExecution))
 	}
 }

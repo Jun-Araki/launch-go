@@ -114,6 +114,9 @@ func (j *CreateOnProviderJob) Handle(ctx context.Context) error {
 
 	updates := map[string]any{
 		"provider_data": providerData,
+		// A new VM needs every setup script, even if a removed host completed
+		// some of them before a previous provisioning failure.
+		"completed_provision_steps": dbtype.JSONStringSlice{},
 	}
 
 	if result.PublicKey != "" {

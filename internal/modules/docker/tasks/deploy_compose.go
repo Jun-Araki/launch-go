@@ -22,6 +22,7 @@ type ComposeDeployConfig struct {
 	ProjectName string
 
 	// One of these is set depending on the compose source type.
+	GitCredentials  string
 	GitRepo         string
 	GitBranch       string
 	ComposeFilePath string
@@ -59,15 +60,8 @@ type ComposeDeployConfig struct {
 	// into the YAML themselves and we don't rewrite docker-compose.yml.
 	FileMounts []ComposeFileMount
 
-	// RegistryLogins are the 0..N saved-credential rows the stack
-	// attached. The deploy script runs `docker login` for each
-	// before `docker compose pull/up` so private images on any of
-	// these registries resolve. We do a paired `docker logout` after
-	// the compose command finishes to avoid leaking ambient creds in
-	// the host's `~/.docker/config.json`.
-	//
-	// Plaintext only lives in this in-memory config struct; at-rest
-	// stays encrypted via dbtype.EncryptedString on the saved row.
+	// RegistryLogins populate the private per-deployment Docker configuration.
+	// Passwords never become part of the persisted SSH task script.
 	RegistryLogins []ComposeRegistryLogin
 
 	// ServiceImages, when non-empty, switches the compose deploy into
@@ -144,6 +138,7 @@ func DeployCompose(cfg ComposeDeployConfig) taskrunner.Task {
 	return taskrunner.NewBaseTask(
 		taskrunner.WithName("Deploy Compose Stack"),
 		taskrunner.WithScript(buildComposeDeployScript(cfg)),
+		taskrunner.WithSecretFiles(deploymentSecretFiles(cfg.GitCredentials, cfg.RegistryLogins)),
 		taskrunner.WithTimeoutSeconds(1800),
 	)
 }
@@ -156,6 +151,8 @@ func buildComposeDeployScript(cfg ComposeDeployConfig) string {
 	var b strings.Builder
 	b.WriteString("#!/usr/bin/env bash\n")
 	b.WriteString("set -euo pipefail\n\n")
+	b.WriteString("echo '** Prepare deployment **'\n")
+	b.WriteString(isolatedCredentialsScript)
 
 	fmt.Fprintf(&b, "DEPLOY_ID=%q\n", cfg.DeploymentID)
 	fmt.Fprintf(&b, "PROJECT_SLUG=%q\n", cfg.ProjectSlug)
@@ -166,12 +163,22 @@ func buildComposeDeployScript(cfg ComposeDeployConfig) string {
 	b.WriteString("mkdir -p \"${STACK_DIR}\"\n")
 	b.WriteString("echo \"::LAUNCH::deploy_step::resolving_source\"\n")
 
-	if cfg.RawYAML != "" {
+	if cfg.RecreateOnly {
+		b.WriteString("echo '** Load existing Compose file **'\n")
+		b.WriteString("cd \"${STACK_DIR}\"\n")
+		composeFile := cfg.ComposeFilePath
+		if composeFile == "" {
+			composeFile = "docker-compose.yml"
+		}
+		fmt.Fprintf(&b, "COMPOSE_FILE_PATH=%q\n", composeFile)
+		b.WriteString("test -f \"${COMPOSE_FILE_PATH}\" || { echo \"No existing compose deployment; deploy first\" >&2; exit 1; }\n")
+	} else if cfg.RawYAML != "" {
 		// Inline-YAML path: write the user-pasted content to a fresh
 		// compose file at the stack dir. Quoted heredoc keeps shell
 		// variables from being expanded by us — they belong to docker
 		// compose's own variable substitution.
 		b.WriteString(`echo "::LAUNCH::deploy_step::writing_compose"
+echo '** Write Compose file **'
 cd "${STACK_DIR}"
 cat > docker-compose.yml <<'LAUNCH_COMPOSE_EOF'
 `)
@@ -187,10 +194,12 @@ cat > docker-compose.yml <<'LAUNCH_COMPOSE_EOF'
 		// under _build so concurrent deploys can't race; on success we
 		// rsync the working tree to STACK_DIR for stable file paths.
 		fmt.Fprintf(&b, `echo "::LAUNCH::deploy_step::cloning_repository"
+echo '** Clone repository **'
 BUILD_DIR="${STACK_DIR}/_build/${DEPLOY_ID}"
 mkdir -p "${BUILD_DIR}"
 git clone --depth 1 --branch %q %q "${BUILD_DIR}"
 cd "${BUILD_DIR}"
+git submodule update --init --recursive
 `, cfg.GitBranch, cfg.GitRepo)
 		// Default to docker-compose.yml; user can override per-stack.
 		composeFile := cfg.ComposeFilePath
@@ -219,6 +228,7 @@ fi
 	// it; the download is ~5MB and idempotent across deploys.
 	if len(cfg.ServiceImages) > 0 {
 		b.WriteString(`echo "::LAUNCH::deploy_step::rewriting_compose_for_gha"
+echo '** Set service images **'
 if ! command -v yq >/dev/null 2>&1; then
   echo "Installing yq for compose image rewriting"
   sudo curl -fsSL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq
@@ -254,6 +264,7 @@ fi
 	// to the compose file like docker compose expects.
 	if cfg.EnvFile != "" {
 		b.WriteString(`echo "::LAUNCH::deploy_step::writing_env_file"
+echo '** Write environment file **'
 cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 `)
 		b.WriteString(cfg.EnvFile)
@@ -266,7 +277,7 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 		// previously-set environment doesn't silently linger on the
 		// host after the user clears the Environment tab. `rm -f`
 		// tolerates the "no such file" case for first deploys.
-		b.WriteString("rm -f .env\n")
+		b.WriteString("echo '** Clear environment file **'\nrm -f .env\n")
 	}
 
 	// Materialize type=file volume rows to `${STACK_DIR}/files/`. We
@@ -282,7 +293,7 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 	// that happens to repeat the tag are still possible but vastly
 	// less likely than a single shared sentinel.
 	if len(cfg.FileMounts) > 0 {
-		b.WriteString("\necho \"::LAUNCH::deploy_step::writing_files\"\n")
+		b.WriteString("\necho \"::LAUNCH::deploy_step::writing_files\"\necho '** Write mounted files **'\n")
 		// Resolve `files/` against PWD — same logic the .env block
 		// uses, so raw-YAML deploys land at ${STACK_DIR}/files/ and
 		// git deploys land at ${BUILD_DIR}/files/. The compose YAML's
@@ -298,72 +309,6 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 			}
 			fmt.Fprintf(&b, "%s\n", tag)
 		}
-	}
-
-	// Registry logins — one `docker login` per attached saved
-	// credential. Password piped via `--password-stdin` so it
-	// doesn't appear in `ps`. Each login uses a per-iteration
-	// heredoc sentinel so a password containing the sentinel can't
-	// terminate it early.
-	if len(cfg.RegistryLogins) > 0 {
-		b.WriteString("\necho \"::LAUNCH::deploy_step::registry_login\"\n")
-		b.WriteString("set +x\n")
-		// Same stderr-filter applied to every login: docker emits the
-		// "credentials stored unencrypted" warning unconditionally and
-		// it's noise an operator can't act on without host-level
-		// credential-helper setup that Launch doesn't take over. See
-		// deploy_application.go#buildImageStanza for the rationale.
-		const stderrFilter = `2> >(grep -v -E 'credentials are stored unencrypted|Configure a credential helper|credential-store' >&2)`
-		for i, l := range cfg.RegistryLogins {
-			tag := fmt.Sprintf("LAUNCH_DOCKER_PW_EOF_%d", i)
-			fmt.Fprintf(&b, "DOCKER_REGISTRY_URL_%d=%q\n", i, l.RegistryURL)
-			fmt.Fprintf(&b, "DOCKER_REGISTRY_USER_%d=%q\n", i, l.Username)
-			// Two paths: workflow-minted GHCR bearer (username
-			// "oauth2") → write directly to ~/.docker/config.json;
-			// everything else → docker login. See
-			// deploy_application.go#buildImageStanza for the rationale.
-			pwTag := tag
-			fmt.Fprintf(&b, "if [ \"${DOCKER_REGISTRY_USER_%d}\" = \"oauth2\" ]; then\n", i)
-			fmt.Fprintf(&b, "  REG_HOST_%d=\"${DOCKER_REGISTRY_URL_%d:-ghcr.io}\"\n", i, i)
-			b.WriteString("  mkdir -p \"${HOME}/.docker\"\n")
-			fmt.Fprintf(&b, "  cat <<DOCKER_CONFIG_EOF_%d > \"${HOME}/.docker/config.json\"\n", i)
-			fmt.Fprintf(&b, "{\"auths\":{\"${REG_HOST_%d}\":{\"registrytoken\":\"$(cat <<'%s'\n", i, pwTag)
-			b.WriteString(l.Password)
-			if !strings.HasSuffix(l.Password, "\n") {
-				b.WriteString("\n")
-			}
-			fmt.Fprintf(&b, "%s\n)\"}}}\n", pwTag)
-			fmt.Fprintf(&b, "DOCKER_CONFIG_EOF_%d\n", i)
-			b.WriteString("else\n")
-			fmt.Fprintf(&b, "  if [ -n \"${DOCKER_REGISTRY_URL_%d}\" ]; then\n", i)
-			fmt.Fprintf(&b,
-				"    docker login --username \"${DOCKER_REGISTRY_USER_%d}\" --password-stdin \"${DOCKER_REGISTRY_URL_%d}\" %s <<'%s'\n",
-				i, i, stderrFilter, tag,
-			)
-			b.WriteString(l.Password)
-			if !strings.HasSuffix(l.Password, "\n") {
-				b.WriteString("\n")
-			}
-			fmt.Fprintf(&b, "%s\n", tag)
-			b.WriteString("  else\n")
-			fmt.Fprintf(&b,
-				"    docker login --username \"${DOCKER_REGISTRY_USER_%d}\" --password-stdin %s <<'%s'\n",
-				i, stderrFilter, tag,
-			)
-			b.WriteString(l.Password)
-			if !strings.HasSuffix(l.Password, "\n") {
-				b.WriteString("\n")
-			}
-			fmt.Fprintf(&b, "%s\n", tag)
-			b.WriteString("  fi\n")
-			b.WriteString("fi\n")
-		}
-		// (no `set -x` here — closing the login block with `set -x`
-		// would LEAK shell tracing into every subsequent step,
-		// burying the actual program output behind `+ command` echoes
-		// in the captured log. Mirrors the same fix on the
-		// application path; see deploy_application.go#buildImageStanza
-		// for the longer-form rationale.)
 	}
 
 	// `--network launch-network` happens inside the compose file (each
@@ -388,7 +333,8 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 		// on-host images and recreates only services whose config (env)
 		// changed — applying the refreshed .env written above with no
 		// rebuild.
-		b.WriteString(`docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
+		b.WriteString(`echo '** Start Compose services **'
+docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
   -f "${COMPOSE_FILE_PATH}" \
   up -d --remove-orphans
 `)
@@ -396,30 +342,13 @@ cat > .env <<'LAUNCH_COMPOSE_ENV_EOF'
 		// Single-line invocation so the user's command goes through
 		// the shell exactly as written. They're responsible for any
 		// quoting / escaping — same trust model dokploy applies.
-		fmt.Fprintf(&b, "docker %s\n", cfg.RunCommand)
+		fmt.Fprintf(&b, "echo '** Run custom deployment command **'\ndocker %s\n", cfg.RunCommand)
 	default:
-		b.WriteString(`docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
+		b.WriteString(`echo '** Start Compose services **'
+docker compose --project-name "${COMPOSE_PROJECT_NAME}" \
   -f "${COMPOSE_FILE_PATH}" \
   up -d --remove-orphans
 `)
-	}
-	// Pair the logins with logouts so the host's docker config
-	// doesn't gain stale credential entries. `|| true` keeps `set -e`
-	// from failing the deploy if the logout itself errors — the
-	// containers are already up, the deploy succeeded.
-	if len(cfg.RegistryLogins) > 0 {
-		// docker logout also touches the same config.json that triggers
-		// the credential-store warning on login, so it prints the
-		// warning on stderr too. Same filter applied here to keep
-		// the captured log clean.
-		const stderrFilter = `2> >(grep -v -E 'credentials are stored unencrypted|Configure a credential helper|credential-store' >&2)`
-		for i := range cfg.RegistryLogins {
-			fmt.Fprintf(&b, "if [ -n \"${DOCKER_REGISTRY_URL_%d}\" ]; then\n", i)
-			fmt.Fprintf(&b, "  docker logout \"${DOCKER_REGISTRY_URL_%d}\" %s || true\n", i, stderrFilter)
-			b.WriteString("else\n")
-			fmt.Fprintf(&b, "  docker logout %s || true\n", stderrFilter)
-			b.WriteString("fi\n")
-		}
 	}
 	b.WriteString("\necho \"::LAUNCH::deploy_step::done\"\n")
 

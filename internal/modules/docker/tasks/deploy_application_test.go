@@ -1,8 +1,13 @@
 package tasks
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	dockertypes "github.com/kkz6/launch-go/internal/modules/docker/types"
 )
@@ -51,6 +56,31 @@ func TestBuildDeployScript_Image(t *testing.T) {
 	mustNotContain(t, s, "docker build")
 }
 
+// An early pull failure must leave its output under the reached step. The
+// fixture has neither a real registry nor a Docker daemon.
+func TestDeployApplicationLogsOnlyReachedSteps(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "docker-config"), []byte("{}"), 0600))
+	bin := filepath.Join(root, "bin")
+	require.NoError(t, os.Mkdir(bin, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho 'pull failed' >&2\nexit 23\n"), 0700))
+	script := buildDeployScript(DeployConfig{SourceType: dockertypes.SourceTypeImage, Image: "example/shop"})
+	script = strings.ReplaceAll(script, "/var/lib/launch/projects", root)
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "LAUNCH_SECRET_DIR="+root, "PATH="+bin+":"+os.Getenv("PATH"))
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 23, exit.ExitCode(), "%s", output)
+	require.Equal(t, []string{
+		"** Prepare deployment **",
+		"::LAUNCH::deploy_step::resolving_source",
+		"::LAUNCH::deploy_step::pulling_image",
+		"** Pull image **",
+		"pull failed",
+	}, strings.Split(strings.TrimSpace(string(output)), "\n"))
+}
+
 // TestBuildDeployScript_RecreateOnly pins the "Reload" path: even for a
 // git/dockerfile app (which would normally build), RecreateOnly skips
 // the build/clone/pull and re-runs the existing image with the fresh
@@ -66,6 +96,8 @@ func TestBuildDeployScript_RecreateOnly(t *testing.T) {
 		Image:         "ghcr.io/acme/api:launch-abc1234",
 		EnvVars:       []EnvVar{{Key: "FOO", Value: "bar"}},
 	})
+	mustContain(t, s, "** Check local image **")
+	mustNotContain(t, s, "** Build image **")
 	// Fallback image is the latest deployment's image_ref…
 	mustContain(t, s, `DOCKER_IMAGE="ghcr.io/acme/api:launch-abc1234"`)
 	// …but it prefers the running container's actual image.
@@ -136,9 +168,7 @@ func TestBuildDeployScript_Image_NoRegistryAuth(t *testing.T) {
 }
 
 func TestBuildDeployScript_Image_RegistryAuth_NamedHost(t *testing.T) {
-	// Saved-credential / inline-with-URL path. RegistryURL non-empty
-	// → docker login receives the host arg; logout pairs with it.
-	s := buildDeployScript(DeployConfig{
+	cfg := DeployConfig{
 		DeploymentID:     "01HZ",
 		ProjectSlug:      "acme",
 		AppSlug:          "api",
@@ -148,49 +178,20 @@ func TestBuildDeployScript_Image_RegistryAuth_NamedHost(t *testing.T) {
 		RegistryURL:      "ghcr.io",
 		RegistryUsername: "kkz6",
 		RegistryPassword: "ghp_secret_token_value",
-	})
-	mustContain(t, s, "registry_login")
-	mustContain(t, s, `DOCKER_REGISTRY_URL="ghcr.io"`)
-	mustContain(t, s, `DOCKER_REGISTRY_USER="kkz6"`)
-	// Password piped via stdin heredoc — not on the cmdline.
-	mustContain(t, s, "docker login --username")
-	mustContain(t, s, "--password-stdin")
-	mustContain(t, s, "<<'LAUNCH_DOCKER_PW_EOF'")
-	mustContain(t, s, "ghp_secret_token_value")
-	// `set +x` wraps the login block defensively even though the
-	// outer script doesn't enable -x — keeps the toggle visible if
-	// debug tracing gets added later.
-	mustContain(t, s, "set +x")
-	// REGRESSION: an earlier version closed the login block with
-	// `set -x`, which LEAKED shell tracing across the rest of the
-	// deploy and buried the captured log under `+ command` echoes.
-	// Must NOT appear — there's no scenario where we want tracing
-	// on for the whole script. (`set +x` is fine; `set -x` is not.)
-	mustNotContain(t, s, "set -x")
-	// docker login's "credentials stored unencrypted" warning gets
-	// filtered out via a stderr process substitution. Same filter
-	// is applied to docker logout — it touches the same config.json
-	// and emits the same warning. Operators can't act on that
-	// warning without host-level credential helper setup that
-	// Launch deliberately doesn't take over.
-	mustContain(t, s, "credentials are stored unencrypted")
-	mustContain(t, s, "Configure a credential helper")
-	// Logout pairs with the login AND carries the stderr filter
-	// (the credential warning fires on logout too).
-	mustContain(t, s, `docker logout "${DOCKER_REGISTRY_URL}"`)
-	// Count of stderr-filter occurrences: 2x login (URL set / not set)
-	// + 2x logout (URL set / not set) = 4. Catches a future
-	// regression where someone drops the filter from logout (only)
-	// without touching login — the warning would silently return.
-	if got := strings.Count(s, "credentials are stored unencrypted"); got != 4 {
-		t.Fatalf("stderr filter must wrap BOTH docker login AND docker logout — got %d occurrences, want 4", got)
+	}
+	task := DeployApplication(cfg)
+	script := task.Script()
+	mustNotContain(t, script, cfg.RegistryPassword)
+	mustNotContain(t, script, "${HOME}/.docker")
+	mustContain(t, script, `export DOCKER_CONFIG="${LAUNCH_SECRET_DIR}/docker"`)
+	files := task.(interface{ SecretFiles() map[string]string }).SecretFiles()
+	if files["docker-config"] == "" {
+		t.Fatal("registry config must be delivered separately")
 	}
 }
 
 func TestBuildDeployScript_Image_RegistryAuth_DockerHub(t *testing.T) {
-	// Docker Hub path — RegistryURL empty. The `if -z` branch in the
-	// renderer fires `docker login` (and logout) with NO host arg.
-	s := buildDeployScript(DeployConfig{
+	cfg := DeployConfig{
 		DeploymentID:     "01HZ",
 		ProjectSlug:      "acme",
 		AppSlug:          "api",
@@ -200,18 +201,16 @@ func TestBuildDeployScript_Image_RegistryAuth_DockerHub(t *testing.T) {
 		RegistryURL:      "",
 		RegistryUsername: "kkz6",
 		RegistryPassword: "secret",
-	})
-	mustContain(t, s, "registry_login")
-	// Branch with no host — same heredoc sentinel, no URL argument.
-	mustContain(t, s, `if [ -n "${DOCKER_REGISTRY_URL}" ]; then`)
-	mustContain(t, s, "else")
-	mustContain(t, s, "fi")
-	// Logout also conditional on URL presence. The stderr filter
-	// for the credential warning sits between the command and the
-	// `|| true`, so the literal-string assertion would over-tighten;
-	// just confirm both halves are present in order.
-	mustContain(t, s, "docker logout 2> >(")
-	mustContain(t, s, ") || true")
+	}
+	task := DeployApplication(cfg)
+	script := task.Script()
+	mustNotContain(t, script, cfg.RegistryPassword)
+	mustNotContain(t, script, "${HOME}/.docker")
+	mustContain(t, script, `export DOCKER_CONFIG="${LAUNCH_SECRET_DIR}/docker"`)
+	files := task.(interface{ SecretFiles() map[string]string }).SecretFiles()
+	if files["docker-config"] == "" {
+		t.Fatal("registry config must be delivered separately")
+	}
 }
 
 // --- Run-line: env vars, volumes, build_config knobs --------------

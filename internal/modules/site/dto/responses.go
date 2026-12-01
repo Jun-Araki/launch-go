@@ -34,6 +34,7 @@ type SiteResponse struct {
 	TLSSetting                   string                           `json:"tls_setting"`
 	ZeroDowntimeDeployment       bool                             `json:"zero_downtime_deployment"`
 	DeploymentReleasesRetention  int                              `json:"deployment_releases_retention"`
+	RepositoryDependencyIDs      []string                         `json:"repository_dependency_ids,omitempty"`
 	RepositoryBranch             string                           `json:"repository_branch"`
 	Path                         string                           `json:"path"`
 	WebFolder                    string                           `json:"web_folder"`
@@ -57,6 +58,7 @@ type SiteResponse struct {
 	Features                     []string                         `json:"features,omitempty"`
 	EnabledFeatures              []string                         `json:"enabled_features,omitempty"`
 	PendingFeatures              []string                         `json:"pending_features,omitempty"`
+	ManualFeatureResources       map[string]string                `json:"manual_feature_resources"`
 	OctanePort                   *int                             `json:"octane_port,omitempty"`
 	OctaneServer                 *string                          `json:"octane_server,omitempty"`
 	ReverbPort                   *int                             `json:"reverb_port,omitempty"`
@@ -131,6 +133,7 @@ type QueueResponse struct {
 	Info                  map[string]any `json:"info,omitempty"`
 	LastStatusCheck       *string        `json:"last_status_check,omitempty"`
 	InstalledAt           *string        `json:"installed_at,omitempty"`
+	InstallationFailedAt  *string        `json:"installation_failed_at,omitempty"`
 	CreatedAt             string         `json:"created_at"`
 }
 
@@ -247,6 +250,7 @@ func ToSiteResponse(site *models.Site) SiteResponse {
 		ZeroDowntimeDeployment:       site.ZeroDowntimeDeployment,
 		DeploymentReleasesRetention:  site.DeploymentReleasesRetention,
 		RepositoryBranch:             repositoryBranch,
+		RepositoryDependencyIDs:      site.RepositoryDependencyIDs,
 		Path:                         site.Path,
 		WebFolder:                    site.WebFolder,
 		PhpVersion:                   phpVersion,
@@ -383,6 +387,7 @@ func ToQueueResponse(queue *models.Queue) QueueResponse {
 		Running:               queue.Running,
 		LastStatusCheck:       pkgdto.FormatTime(queue.LastStatusCheck),
 		InstalledAt:           pkgdto.FormatTime(queue.InstalledAt),
+		InstallationFailedAt:  pkgdto.FormatTime(queue.InstallationFailedAt),
 		CreatedAt:             pkgdto.FormatTimeOrEmpty(queue.CreatedAt),
 	}
 

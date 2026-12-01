@@ -146,7 +146,7 @@ func (s *Server) RootUsername() string {
 }
 
 // GetProvisionCommand returns the one-liner the customer pastes into
-// their server. Pipes to `sudo bash` (not bare `bash`) because the
+// their server. Pipes to `sudo bash` because the
 // script must run as root for the SSH public key to land in
 // /root/.ssh/authorized_keys where Launch's backend looks for it.
 // Most cloud images default to a non-root user (ubuntu/admin/ec2-user)
@@ -154,7 +154,18 @@ func (s *Server) RootUsername() string {
 // already root, sudo is a no-op. See generateAuthorizeKeyScript for
 // the matching root-check at the top of the script itself.
 func (s *Server) GetProvisionCommand() string {
-	return fmt.Sprintf("wget --no-verbose -O - '%s' | sudo bash", s.GetProvisionScriptURL())
+	return provisionCommand(s.GetProvisionScriptURL())
+}
+
+// GetAutomaticProvisionCommand must only be issued to users who can manage the server.
+func (s *Server) GetAutomaticProvisionCommand() string {
+	return provisionCommand(signedurl.PublicTemporarySign(
+		fmt.Sprintf("/provision/%s", s.ID), map[string]string{"start": "1"}, time.Hour,
+	))
+}
+
+func provisionCommand(scriptURL string) string {
+	return fmt.Sprintf("wget -qO- '%s' | sudo bash", scriptURL)
 }
 
 // GetProvisionScriptURL returns a signed URL for the provision script.

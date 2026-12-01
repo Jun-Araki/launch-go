@@ -59,6 +59,7 @@ func (m *Module) createServices() *services.ServiceRegistry {
 			Repos:        m.repos,
 		},
 		ProviderFactory: m.providerFactory,
+		AppURL:          deps.Config.App.URL,
 	}
 
 	// Create service registry - handles all service creation and wiring
@@ -88,6 +89,9 @@ func createProviderFactory(cfg config.GitConfig) *providers.ProviderFactory {
 			PrivateKey:    cfg.GitHub.PrivateKey,
 			WebhookSecret: cfg.GitHub.WebhookSecret,
 			AppSlug:       cfg.GitHub.AppSlug,
+			ClientID:      cfg.GitHub.ClientID,
+			ClientSecret:  cfg.GitHub.ClientSecret,
+			CallbackURL:   cfg.GitHub.CallbackURL,
 		})
 	}
 

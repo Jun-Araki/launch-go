@@ -57,6 +57,9 @@ func (h *SiteHandler) Show(r *fiberctx.Request) error {
 
 	resp := siteResponseForRequest(r, site)
 	resp.QueueCount = h.siteService.GetQueueCount(r.Context(), site.ID)
+	if site.Type.IsLaravel() {
+		resp.ManualFeatureResources = h.siteService.GetManualLaravelResources(r.Context(), site)
+	}
 
 	if site.SourceControlID != nil && *site.SourceControlID != "" {
 		resp.SourceControl, resp.Repository = h.siteService.GetSourceControlInfo(

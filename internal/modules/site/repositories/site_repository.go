@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 
@@ -24,6 +25,26 @@ func NewSiteRepository(db *gorm.DB) *SiteRepository {
 	return &SiteRepository{
 		Installable: repository.NewInstallable[models.Site](db),
 	}
+}
+
+// UpdateLaravelFeatures serializes changes to the site's feature lists.
+func (r *SiteRepository) UpdateLaravelFeatures(ctx context.Context, id string, update func(*models.Site) error) error {
+	return r.WithLockedSite(ctx, id, func(tx *gorm.DB, site *models.Site) error {
+		if err := update(site); err != nil {
+			return err
+		}
+		return tx.Model(site).Select("EnabledFeatures", "PendingFeatures").Updates(site).Error
+	})
+}
+
+func (r *SiteRepository) WithLockedSite(ctx context.Context, id string, run func(*gorm.DB, *models.Site) error) error {
+	return r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var site models.Site
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&site, "id = ?", id).Error; err != nil {
+			return err
+		}
+		return run(tx, &site)
+	})
 }
 
 // FindByID finds a site by ID with custom error.

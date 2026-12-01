@@ -56,23 +56,8 @@ func (j *EnableLaravelInertiaJob) Handle(ctx context.Context) error {
 
 	j.Deps.Logger.Info().Str("site_id", site.ID).Str("server_id", server.ID).Msg("Enabling Laravel Inertia SSR")
 
-	userID := j.GetUserID(j.Payload.UserID, site)
 	command := fmt.Sprintf("node %s/bootstrap/ssr/ssr.js", site.GetApplicationDirectory())
-
-	queue, err := j.CreateQueueRecord(ctx, site, server, command, userID)
-	if err != nil {
-		return err
-	}
-
-	if err := j.DispatchInstallQueue(ctx, queue.ID, site.ID, j.Payload.UserID); err != nil {
-		return err
-	}
-
-	j.EnableFeature(ctx, site, FeatureInertia, &queue.ID, nil)
-	j.BroadcastFeatureEnabled(server, FeatureInertia, site.ID, queue.ID)
-	j.Deps.Logger.Info().Str("site_id", site.ID).Str("queue_id", queue.ID).Msg("Laravel Inertia SSR enabled successfully")
-
-	return nil
+	return j.enableWorkerFeature(ctx, site, server, FeatureInertia, command, j.Payload.UserID)
 }
 
 // Failed handles job failure

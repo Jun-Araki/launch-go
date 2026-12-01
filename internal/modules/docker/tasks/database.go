@@ -64,10 +64,12 @@ func RunDatabaseScript(cfg DatabaseRunConfig) string {
 	b.WriteString("\n")
 
 	b.WriteString(`echo "::LAUNCH::db_step::pulling_image"
+echo '** Pull database image **'
 docker pull "${IMAGE}"
 
 echo "::LAUNCH::db_step::stopping_old_container"
 if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+  echo '** Stop previous container **'
   docker stop "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   docker rm   "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 fi
@@ -80,12 +82,14 @@ fi
 	if cfg.WipeVolume && cfg.VolumeName != "" {
 		b.WriteString(`
 echo "::LAUNCH::db_step::wiping_volume"
+echo '** Remove database volume **'
 docker volume rm "${VOLUME_NAME}" >/dev/null 2>&1 || true
 `)
 	}
 
 	b.WriteString(`
 echo "::LAUNCH::db_step::starting_container"
+echo '** Start database container **'
 `)
 
 	// Build `docker run` line. Multi-line for readability; the backslash

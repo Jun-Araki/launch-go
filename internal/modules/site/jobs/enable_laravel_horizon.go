@@ -15,9 +15,10 @@ const TypeEnableLaravelHorizon = "site:enable_laravel_horizon"
 
 // EnableLaravelHorizonPayload holds data for enabling Laravel Horizon
 type EnableLaravelHorizonPayload struct {
-	SiteID   string  `json:"site_id"`
-	ServerID string  `json:"server_id"`
-	UserID   *string `json:"user_id,omitempty"`
+	SiteID        string  `json:"site_id"`
+	ServerID      string  `json:"server_id"`
+	UserID        *string `json:"user_id,omitempty"`
+	ReplaceQueues bool    `json:"replace_queues,omitempty"`
 }
 
 // EnableLaravelHorizonJob enables Laravel Horizon for a site
@@ -54,30 +55,24 @@ func (j *EnableLaravelHorizonJob) Handle(ctx context.Context) error {
 	j.site = site
 	j.server = server
 
-	// Horizon and queue workers conflict
-	if site.HasEnabledFeature(FeatureQueue) {
-		return fmt.Errorf("cannot enable Horizon while queue workers are enabled - disable queue workers first")
+	if feature := site.GetEnabledFeature(FeatureQueue); feature != nil {
+		if !j.Payload.ReplaceQueues {
+			return fmt.Errorf("cannot enable Horizon while queue workers are enabled - disable queue workers first")
+		}
+		if feature.QueueID != nil {
+			if err := j.removeSiteQueue(ctx, site, *feature.QueueID, j.Payload.UserID); err != nil {
+				return fmt.Errorf("remove managed queue worker: %w", err)
+			}
+		}
+		if err := j.disableFeature(ctx, site.ID, FeatureQueue); err != nil {
+			return err
+		}
 	}
 
 	j.Deps.Logger.Info().Str("site_id", site.ID).Str("server_id", server.ID).Msg("Enabling Laravel Horizon")
 
-	userID := j.GetUserID(j.Payload.UserID, site)
 	command := fmt.Sprintf("%s %s/artisan horizon", site.GetPhpBinary(), site.GetApplicationDirectory())
-
-	queue, err := j.CreateQueueRecord(ctx, site, server, command, userID)
-	if err != nil {
-		return err
-	}
-
-	if err := j.DispatchInstallQueue(ctx, queue.ID, site.ID, j.Payload.UserID); err != nil {
-		return err
-	}
-
-	j.EnableFeature(ctx, site, FeatureHorizon, &queue.ID, nil)
-	j.BroadcastFeatureEnabled(server, FeatureHorizon, site.ID, queue.ID)
-	j.Deps.Logger.Info().Str("site_id", site.ID).Str("queue_id", queue.ID).Msg("Laravel Horizon enabled successfully")
-
-	return nil
+	return j.enableWorkerFeature(ctx, site, server, FeatureHorizon, command, j.Payload.UserID)
 }
 
 // Failed handles job failure
@@ -87,9 +82,14 @@ func (j *EnableLaravelHorizonJob) Failed(ctx context.Context, err error) {
 
 // NewEnableLaravelHorizonTask creates an enable Horizon task
 func NewEnableLaravelHorizonTask(siteID, serverID string, userID *string) (*asynq.Task, error) {
+	return NewEnableLaravelHorizonTaskWithReplacement(siteID, serverID, userID, false)
+}
+
+func NewEnableLaravelHorizonTaskWithReplacement(siteID, serverID string, userID *string, replaceQueues bool) (*asynq.Task, error) {
 	return pkgjobs.Task(TypeEnableLaravelHorizon, EnableLaravelHorizonPayload{
-		SiteID:   siteID,
-		ServerID: serverID,
-		UserID:   userID,
+		SiteID:        siteID,
+		ServerID:      serverID,
+		UserID:        userID,
+		ReplaceQueues: replaceQueues,
 	})
 }

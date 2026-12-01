@@ -336,8 +336,8 @@ type RestoreBackupConfig struct {
 }
 
 // RestoreBackupScript validates and fully decompresses a downloaded snapshot
-// before any database ingestion or Redis shutdown. Client failures can still
-// leave partial changes: archive validation does not make restoration atomic.
+// before any database ingestion or Redis shutdown. Nontransactional engines can
+// still leave partial changes after ingestion begins.
 func RestoreBackupScript(cfg RestoreBackupConfig) string {
 	var b strings.Builder
 	b.WriteString("#!/usr/bin/env bash\nset -euo pipefail\numask 077\n\n")
@@ -354,17 +354,19 @@ TMP_DIR=$(mktemp -d /var/lib/launch/restore/restore.XXXXXX)
 TMP_FILE="${TMP_DIR}/dump.gz"
 TMP_UNZIP="${TMP_DIR}/dump"
 RESTORE_STARTED=0
+cleanup_engine() { :; }
 cleanup_restore() {
   local status=$?
   trap - EXIT
   if [ "$status" -ne 0 ]; then
     echo "::LAUNCH::restore_step::failed" >&2
     if [ "$RESTORE_STARTED" -eq 1 ]; then
-      echo "Restore failed after ingestion started. The target may contain partial changes; inspect it before retrying." >&2
+      echo "Restore failed after ingestion started. Inspect the target before retrying; nontransactional engines may contain partial changes." >&2
     else
       echo "Restore failed before database ingestion; the target was not changed by this operation." >&2
     fi
   fi
+  cleanup_engine
   rm -rf -- "${TMP_DIR}"
   exit "$status"
 }
@@ -393,7 +395,9 @@ if [ ! -s "${TMP_UNZIP}" ]; then
   exit 1
 fi
 `)
-	if cfg.Engine == dockertypes.DatabaseEngineMongo {
+	if cfg.Engine == dockertypes.DatabaseEnginePostgres {
+		b.WriteString(postgresRestorePreflight(cfg))
+	} else if cfg.Engine == dockertypes.DatabaseEngineMongo {
 		b.WriteString(mongoRestorePreflight(cfg))
 	}
 	b.WriteString(`
@@ -424,7 +428,7 @@ func restoreIngestCommand(cfg RestoreBackupConfig) string {
 	switch cfg.Engine {
 	case dockertypes.DatabaseEnginePostgres:
 		return fmt.Sprintf(
-			`docker exec -i -e PGPASSWORD=%s %s psql -X --set=ON_ERROR_STOP=on -U %s -d %s`,
+			`docker exec -i -e PGPASSWORD=%s %s psql -X --single-transaction --set=ON_ERROR_STOP=on -U %s -d %s --file=-`,
 			shellEscapeArg(cfg.Password),
 			shellEscapeArg(cfg.ContainerName),
 			shellEscapeArg(cfg.Username),

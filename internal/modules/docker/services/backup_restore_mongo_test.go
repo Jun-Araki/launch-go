@@ -63,7 +63,8 @@ func TestMongoRestoreRefusesUnknownOrUnsafeSourceBeforeDispatch(t *testing.T) {
 			err := f.service.Restore(context.Background(), f.source.ID, f.source.ProjectID, f.source.ServerID, f.source.TeamID, "user-1", &dto.RestoreBackupRequest{RunID: f.run.ID})
 			require.Error(t, err)
 			if source == "legacy" || source == "" {
-				require.Contains(t, err.Error(), "Create a new backup with an explicit database name")
+				require.Contains(t, err.Error(), "Recover this snapshot manually")
+				require.Contains(t, err.Error(), "/docs/application/backups#manual-mongodb-recovery")
 			}
 			require.False(t, called)
 			require.Zero(t, f.events.calls)

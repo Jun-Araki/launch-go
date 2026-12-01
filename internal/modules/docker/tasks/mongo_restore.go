@@ -37,17 +37,24 @@ func mongoRestorePreflight(cfg RestoreBackupConfig) string {
 	// Require an actual selected collection in the verbose plan, not merely an
 	// archive prelude (which also lists namespaces excluded by nsInclude). If a
 	// tool version cannot provide this evidence, fail closed before --drop.
+	// Mongo formats names with Go's %#q, which switches from backticks to
+	// escaped double quotes when a collection name contains a backtick or a
+	// control character. Include the log's tab delimiter so a name mentioned
+	// inside an excluded collection's diagnostic cannot count as selection.
+	quotedPrefix := strings.TrimSuffix(fmt.Sprintf("%q", cfg.SourceDatabase+"."), `"`)
 	return fmt.Sprintf(`MONGO_PLAN="${TMP_DIR}/mongo-restore-plan.log"
 if ! %s --dryRun --verbose < "${TMP_UNZIP}" > "${MONGO_PLAN}" 2>&1; then
   cat "${MONGO_PLAN}" >&2
   echo 'MongoDB archive namespace validation failed; no data was imported.' >&2
   exit 1
 fi
-if ! grep -F -- %s "${MONGO_PLAN}" >/dev/null; then
+if ! grep -F -e %s -e %s -- "${MONGO_PLAN}" >/dev/null; then
   echo 'MongoDB archive has no verified collections for the recorded source database; no data was imported.' >&2
   exit 1
 fi
-`, mongoRestoreCommand(cfg), shellEscapeArg("found collection `"+cfg.SourceDatabase+"."))
+`, mongoRestoreCommand(cfg),
+		shellEscapeArg("\tfound collection `"+cfg.SourceDatabase+"."),
+		shellEscapeArg("\tfound collection "+quotedPrefix))
 }
 
 func mongoRestoreIngestCommand(cfg RestoreBackupConfig) string {

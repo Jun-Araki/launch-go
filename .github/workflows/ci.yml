@@ -149,6 +149,48 @@ jobs:
           DOCKER_TEST_POSTGRES_DSN: postgres://launch:launch@localhost:5432/postgres?sslmode=disable
         run: go test -race ./...
 
+  database-restore:
+    name: Database restore / ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: postgres
+            image: postgres:16
+            test_name: TestRestoreRealPostgres
+          - engine: mongo
+            image: mongo:6
+            test_name: TestMongoRestoreGeneratedScriptIntegration
+          - engine: mongo
+            image: mongo:7
+            test_name: TestMongoRestoreGeneratedScriptIntegration
+          - engine: mongo
+            image: mongo:8.0
+            test_name: TestMongoRestoreGeneratedScriptIntegration
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Pull database fixture image
+        env:
+          RESTORE_TEST_IMAGE: ${{ matrix.image }}
+        run: docker pull "$RESTORE_TEST_IMAGE"
+
+      - name: Test restore against the real database engine
+        env:
+          RESTORE_TEST_NAME: ${{ matrix.test_name }}
+          LAUNCH_TEST_POSTGRES_IMAGE: ${{ matrix.engine == 'postgres' && matrix.image || '' }}
+          LAUNCH_TEST_MONGO_IMAGE: ${{ matrix.engine == 'mongo' && matrix.image || '' }}
+        run: go test ./internal/modules/docker/tasks -run "^${RESTORE_TEST_NAME}$" -count=1 -timeout=5m -v
+
   build:
     name: Build
     runs-on: ubuntu-latest

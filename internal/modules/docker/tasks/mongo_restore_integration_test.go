@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Run with LAUNCH_TEST_MONGO_IMAGE=mongo:8.0. The disposable container has no
+// Run with LAUNCH_TEST_MONGO_IMAGE=mongo:6, mongo:7, or mongo:8.0. The disposable container has no
 // network or exposed ports; only synthetic data and generated restore scripts
 // are used. The docker shim invokes the real mongorestore inside that container.
 func TestMongoRestoreGeneratedScriptIntegration(t *testing.T) {
@@ -99,4 +99,18 @@ chmod +x /tmp/restore-bin/docker /tmp/restore-bin/launch-agent
 		require.Contains(t, output, "before database ingestion")
 		check(`if (db.getSiblingDB("staging").items.findOne().marker !== "backup" || db.getSiblingDB("unrelated").items.findOne().marker !== "keep-unrelated") quit(1)`)
 	}
+
+	// Keep this archive separate: an ordinary collection would satisfy the
+	// preflight and hide a failure to recognize Mongo's double-quoted log names.
+	check(`const collection = "a" + String.fromCharCode(96) + "b";
+db.getSiblingDB("quoted_source").getCollection(collection).insertOne({marker:"quoted-backup"});
+db.getSiblingDB("quoted_target").getCollection(collection).insertOne({marker:"old-target"});`)
+	output, err = run("set -eu\nmongodump --db=quoted_source --archive=/tmp/source.archive >/dev/null\ngzip -c /tmp/source.archive > /tmp/source.archive.gz\n", "exec", "-i", container, "bash", "-s")
+	require.NoError(t, err, output)
+	check(`db.getSiblingDB("quoted_source").getCollection("a" + String.fromCharCode(96) + "b").updateOne({},{$set:{marker:"changed-source"}})`)
+	output, err = restore("quoted_source", "quoted_target")
+	require.NoError(t, err, output)
+	require.Contains(t, output, "::LAUNCH::restore_step::done")
+	check(`const collection = "a" + String.fromCharCode(96) + "b";
+if (db.getSiblingDB("quoted_target").getCollection(collection).findOne().marker !== "quoted-backup" || db.getSiblingDB("quoted_source").getCollection(collection).findOne().marker !== "changed-source" || db.getSiblingDB("unrelated").items.findOne().marker !== "keep-unrelated") quit(1)`)
 }

@@ -54,9 +54,31 @@ func TestRestoreValidArchiveReachesOnlySelectedEngine(t *testing.T) {
 			require.Contains(t, string(calls), "selected-container")
 			if engine == dockertypes.DatabaseEngineRedis {
 				require.Equal(t, []string{"stop", "cp", "start"}, restoreCallKinds(string(calls)))
+			} else if engine == dockertypes.DatabaseEnginePostgres {
+				require.Equal(t, []string{"exec", "exec", "exec", "exec", "exec", "exec", "exec"}, restoreCallKinds(string(calls)))
+				require.Contains(t, string(calls), "--single-transaction --set=ON_ERROR_STOP=on -U fixture_user -d selected_db --file=-")
 			} else {
 				require.Equal(t, []string{"exec"}, restoreCallKinds(string(calls)))
 				require.Contains(t, string(calls), "selected_db")
+			}
+			fixture.assertCleanup(t)
+		})
+	}
+}
+
+func TestRestorePostgresPreflightFailureLeavesTargetUntouched(t *testing.T) {
+	for _, mode := range []string{"create-failure", "isolation-failure", "stage-failure", "dump-failure", "drop-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := newRestoreShellFixture(t, mode)
+			output, err := fixture.run(t, dockertypes.DatabaseEnginePostgres)
+			require.Error(t, err, "%s", output)
+			require.NotContains(t, output, "::LAUNCH::restore_step::done")
+			require.Contains(t, output, "target was not changed")
+			require.NoFileExists(t, filepath.Join(fixture.root, "ingested"))
+			if mode == "drop-failure" {
+				require.Contains(t, output, "Could not remove temporary PostgreSQL database")
+			} else {
+				require.NoFileExists(t, filepath.Join(fixture.root, "staging"))
 			}
 			fixture.assertCleanup(t)
 		})
@@ -172,7 +194,42 @@ const restoreDockerStub = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$RESTORE_FIXTURE_ROOT/container-calls"
 case "$1" in
-  exec) cat > "$RESTORE_FIXTURE_ROOT/ingested" ;;
+  exec)
+    shift
+    while (($#)); do
+      case "$1" in
+        -i) shift ;;
+        -e) shift 2 ;;
+        *) test "$1" = selected-container; shift; break ;;
+      esac
+    done
+    case "$1" in
+      dropdb)
+        if [[ "$RESTORE_FIXTURE_MODE" == drop-failure ]]; then exit 23; fi
+        rm "$RESTORE_FIXTURE_ROOT/staging"
+        exit 0 ;;
+      pg_dump)
+        if [[ "$RESTORE_FIXTURE_MODE" == dump-failure ]]; then exit 23; fi
+        cat "$RESTORE_FIXTURE_ROOT/staging"
+        exit 0 ;;
+      psql)
+        if [[ "$*" == *'--command=CREATE DATABASE '* ]]; then
+          if [[ "$RESTORE_FIXTURE_MODE" == create-failure ]]; then exit 23; fi
+          touch "$RESTORE_FIXTURE_ROOT/staging"
+          exit 0
+        elif [[ "$*" == *'--command=REVOKE '* ]]; then
+          if [[ "$RESTORE_FIXTURE_MODE" == isolation-failure ]]; then exit 23; fi
+          exit 0
+        elif [[ "$*" == *'--command=ALTER DATABASE '* ]]; then
+          exit 0
+        fi
+        if [[ "$*" == *' -d launch_restore_'* ]]; then
+          cat > "$RESTORE_FIXTURE_ROOT/staging"
+          if [[ "$RESTORE_FIXTURE_MODE" == stage-failure ]]; then exit 23; fi
+          exit 0
+        fi ;;
+    esac
+    cat > "$RESTORE_FIXTURE_ROOT/ingested" ;;
   cp) cp "$2" "$RESTORE_FIXTURE_ROOT/ingested" ;;
   stop|start) ;;
   *) exit 64 ;;

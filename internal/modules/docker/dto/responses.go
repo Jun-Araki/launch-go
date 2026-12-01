@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -555,6 +556,9 @@ type DatabaseResponse struct {
 	ExternalPort  *int                 `json:"external_port,omitempty"`
 	Status        string               `json:"status"`
 	Credentials   *DatabaseCredentials `json:"credentials,omitempty"`
+	// DatabaseName is the stored logical namespace, independent of the display
+	// name. It is safe to show without revealing credentials; Redis has none.
+	DatabaseName *string `json:"database_name,omitempty"`
 	// BuildConfig surfaces the Advanced subtab's runtime knobs
 	// (restart_policy, cpu_limit, memory_limit, cpu_reservation,
 	// memory_reservation). Same shape applications use.
@@ -599,12 +603,22 @@ func databaseEngineDataPath(engine string) string {
 // default get omit the password entirely.
 func ToDatabaseResponse(d *models.Database, _ bool) *DatabaseResponse {
 	engine := string(d.Engine)
+	var databaseName *string
+	if d.Engine != dockertypes.DatabaseEngineRedis {
+		var namespace struct {
+			Database string `json:"database"`
+		}
+		if json.Unmarshal([]byte(d.Credentials), &namespace) == nil && namespace.Database != "" {
+			databaseName = &namespace.Database
+		}
+	}
 	return &DatabaseResponse{
 		ID:            d.ID,
 		TeamID:        d.TeamID,
 		ServerID:      d.ServerID,
 		ProjectID:     d.ProjectID,
 		Name:          d.Name,
+		DatabaseName:  databaseName,
 		Engine:        engine,
 		EngineVersion: d.EngineVersion,
 		ImageTag:      d.ImageTag,

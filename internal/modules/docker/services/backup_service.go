@@ -279,7 +279,7 @@ func (s *BackupService) Restore(
 	sourceDatabase := ""
 	if targetDB.Engine == dockertypes.DatabaseEngineMongo {
 		if run.SourceDatabase == nil || *run.SourceDatabase == "" {
-			return fiberutil.BadRequest("This MongoDB snapshot has no recorded source database or covers the full instance. Create a new backup with an explicit database name before restoring.")
+			return fiberutil.BadRequest("This MongoDB snapshot has no recorded source database or covers the full instance, so automatic restore is disabled. Recover this snapshot manually: /docs/application/backups#manual-mongodb-recovery")
 		}
 		sourceDatabase = *run.SourceDatabase
 		if err := tasks.ValidateMongoRestoreDatabases(sourceDatabase, dbCreds.Database); err != nil {

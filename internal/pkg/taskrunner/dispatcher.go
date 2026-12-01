@@ -310,6 +310,9 @@ func (d *Dispatcher) runRemoteForeground(
 	taskPaths paths.TaskPaths,
 	startTime time.Time,
 ) (*TaskResult, error) {
+	if client, ok := client.(foregroundOutputClient); ok && pt.GetOnOutput() != nil {
+		return d.runRemoteForegroundStream(ctx, client, pt, taskPaths, startTime)
+	}
 	timeout := int(pt.Task.Timeout().Seconds())
 
 	// Run with timeout and tee output

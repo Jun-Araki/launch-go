@@ -57,8 +57,8 @@ func TestUploadCron(t *testing.T) {
 	script := task.Script()
 	assert.Contains(t, script, "/home/launch/.launch/cron-abc")
 	assert.Contains(t, script, "schedule:run")
-	assert.Contains(t, script, "chown launch:launch")
-	assert.Contains(t, script, "CRONEOF")
+	assert.Contains(t, script, "RUN_USER='launch'")
+	assert.Contains(t, script, "mv -f -- \"$CRON_TEMP\" \"$CRON_PATH\"")
 }
 
 func TestDeleteCron(t *testing.T) {
@@ -69,8 +69,8 @@ func TestDeleteCron(t *testing.T) {
 	assert.Equal(t, 30*time.Second, task.Timeout())
 
 	script := task.Script()
-	assert.Contains(t, script, "rm -f \"/home/launch/.launch/cron-abc\"")
-	assert.Contains(t, script, "does not exist, skipping")
+	assert.Contains(t, script, "rm -f -- '/home/launch/.launch/cron-abc'")
+	assert.Contains(t, script, "Cron file deleted successfully")
 }
 
 // =============================================================================
@@ -304,7 +304,7 @@ func TestDeleteFile(t *testing.T) {
 
 	script := task.Script()
 	assert.Contains(t, script, taskrunner.ShellQuote("/etc/launch/app.conf"))
-	assert.Contains(t, script, "does not exist, skipping")
+	assert.Contains(t, script, "Cron file deleted successfully")
 }
 
 func TestGetFile(t *testing.T) {

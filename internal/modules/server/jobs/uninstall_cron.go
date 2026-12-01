@@ -42,8 +42,10 @@ func (j *UninstallCronJob) Handle(ctx context.Context) error {
 	}
 
 	// Delete cron file from server
-	task := tasks.DeleteFile(tasks.DeleteFileConfig{
-		Path: j.cron.Path(),
+	task := tasks.DeleteCron(tasks.DeleteCronConfig{
+		Path:              j.cron.Path(),
+		ScriptPath:        j.cron.ScriptPath(),
+		ElevatePrivileges: j.cron.Server.RootUsername() != "root",
 	})
 
 	result, err := j.Deps.RunTask(j.cron.Server, task).

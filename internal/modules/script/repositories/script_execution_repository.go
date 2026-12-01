@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -25,7 +26,7 @@ func NewScriptExecutionRepository(db *gorm.DB) *ScriptExecutionRepository {
 
 // Create creates a new execution record
 func (r *ScriptExecutionRepository) Create(ctx context.Context, execution *models.ScriptExecution) error {
-	return r.DB.WithContext(ctx).Create(execution).Error
+	return r.DB.WithContext(ctx).Omit("Server", "Script").Create(execution).Error
 }
 
 // FindByID finds an execution by ID
@@ -79,4 +80,24 @@ func (r *ScriptExecutionRepository) UpdateFields(ctx context.Context, id uint64,
 		Model(&models.ScriptExecution{}).
 		Where("id = ?", id).
 		Updates(fields).Error
+}
+
+// Claim transitions a queued execution exactly once, including duplicate deliveries.
+func (r *ScriptExecutionRepository) Claim(ctx context.Context, id uint64) (bool, error) {
+	result := r.DB.WithContext(ctx).Model(&models.ScriptExecution{}).
+		Where("id = ? AND status = ?", id, models.ExecutionStatusPending).
+		Updates(map[string]any{"status": models.ExecutionStatusRunning, "started_at": time.Now()})
+	return result.RowsAffected == 1, result.Error
+}
+
+// FindVisible returns history restricted to servers in the current team.
+func (r *ScriptExecutionRepository) FindVisible(ctx context.Context, scriptID, teamID, batchID string) ([]models.ScriptExecution, error) {
+	var executions []models.ScriptExecution
+	query := r.DB.WithContext(ctx).Where("script_id = ?", scriptID).
+		Where("server_id IN (?)", r.DB.Table("servers").Select("id").Where("team_id = ?", teamID))
+	if batchID != "" {
+		query = query.Where("batch_id = ?", batchID)
+	}
+	err := query.Preload("Server").Order("created_at DESC").Limit(200).Find(&executions).Error
+	return executions, err
 }

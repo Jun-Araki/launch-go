@@ -414,19 +414,27 @@ func ToFirewallRuleResponse(rule *models.FirewallRule) FirewallRuleResponse {
 
 // CronResponse represents the response for a cron job
 type CronResponse struct {
-	ID          string  `json:"id"`
-	ServerID    string  `json:"server_id"`
-	SiteID      *string `json:"site_id,omitempty"`
-	User        string  `json:"user"`
-	Expression  string  `json:"expression"`
-	Command     string  `json:"command"`
-	Frequency   *string `json:"frequency,omitempty"`
-	Hidden      bool    `json:"hidden"`
-	IsInstalled bool    `json:"is_installed"`
-	Path        string  `json:"path"`
-	InstalledAt *string `json:"installed_at,omitempty"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
+	ID                        string  `json:"id"`
+	ServerID                  string  `json:"server_id"`
+	SiteID                    *string `json:"site_id,omitempty"`
+	User                      string  `json:"user"`
+	Expression                string  `json:"expression"`
+	Command                   string  `json:"command"`
+	Source                    string  `json:"source"`
+	ScriptID                  *string `json:"script_id,omitempty"`
+	ScriptName                string  `json:"script_name"`
+	ScriptContent             string  `json:"script_content"`
+	Frequency                 *string `json:"frequency,omitempty"`
+	Hidden                    bool    `json:"hidden"`
+	Status                    string  `json:"status"`
+	InstallationFailedAt      *string `json:"installation_failed_at,omitempty"`
+	UninstallationRequestedAt *string `json:"uninstallation_requested_at,omitempty"`
+	UninstallationFailedAt    *string `json:"uninstallation_failed_at,omitempty"`
+	IsInstalled               bool    `json:"is_installed"`
+	Path                      string  `json:"path"`
+	InstalledAt               *string `json:"installed_at,omitempty"`
+	CreatedAt                 string  `json:"created_at"`
+	UpdatedAt                 string  `json:"updated_at"`
 }
 
 // ToCronResponse converts a Cron model to a CronResponse DTO
@@ -438,19 +446,27 @@ func ToCronResponse(cron *models.Cron) CronResponse {
 	}
 
 	return CronResponse{
-		ID:          cron.ID,
-		ServerID:    cron.ServerID,
-		SiteID:      cron.SiteID,
-		User:        cron.User,
-		Expression:  cron.Expression,
-		Command:     cron.Command.String(),
-		Frequency:   frequency,
-		Hidden:      cron.Hidden,
-		IsInstalled: cron.IsInstalled(),
-		Path:        cron.Path(),
-		InstalledAt: pkgdto.FormatTime(cron.InstalledAt),
-		CreatedAt:   pkgdto.FormatTimeOrEmpty(cron.CreatedAt),
-		UpdatedAt:   pkgdto.FormatTimeOrEmpty(cron.UpdatedAt),
+		ID:                        cron.ID,
+		ServerID:                  cron.ServerID,
+		SiteID:                    cron.SiteID,
+		User:                      cron.User,
+		Expression:                cron.Expression,
+		Command:                   cron.Command.String(),
+		Source:                    cron.Source(),
+		ScriptID:                  cron.ScriptID,
+		ScriptName:                cron.ScriptName,
+		ScriptContent:             cron.ScriptContent.String(),
+		Frequency:                 frequency,
+		Hidden:                    cron.Hidden,
+		Status:                    string(cron.Status()),
+		InstallationFailedAt:      pkgdto.FormatTime(cron.InstallationFailedAt),
+		UninstallationRequestedAt: pkgdto.FormatTime(cron.UninstallationRequestedAt),
+		UninstallationFailedAt:    pkgdto.FormatTime(cron.UninstallationFailedAt),
+		IsInstalled:               cron.IsInstalled(),
+		Path:                      cron.Path(),
+		InstalledAt:               pkgdto.FormatTime(cron.InstalledAt),
+		CreatedAt:                 pkgdto.FormatTimeOrEmpty(cron.CreatedAt),
+		UpdatedAt:                 pkgdto.FormatTimeOrEmpty(cron.UpdatedAt),
 	}
 }
 

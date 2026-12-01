@@ -1,24 +1,21 @@
 #!/bin/bash
 set -euo pipefail
-
-# Upload cron file
-cat > "/etc/cron.d/backup-job" << 'CRONEOF'
-0 2 * * * launcher /home/launcher/backup.sh >> /home/launcher/.launch/cron-backup.log 2>&1
-CRONEOF
-
-chmod 644 "/etc/cron.d/backup-job"
-
-# Create .launch directory and empty log file if they don't exist
-LOG_DIR=$(dirname "/home/launcher/.launch/cron-backup.log")
-mkdir -p "$LOG_DIR"
-
-if [ ! -f "/home/launcher/.launch/cron-backup.log" ]; then
-    touch "/home/launcher/.launch/cron-backup.log"
-    chown launcher:launcher "/home/launcher/.launch/cron-backup.log"
-    chmod 644 "/home/launcher/.launch/cron-backup.log"
+umask 077
+CRON_PATH='/etc/cron.d/backup-job'
+LOG_PATH='/home/launcher/.launch/cron-backup.log'
+RUN_USER='launcher'
+LOG_DIR=$(dirname -- "$LOG_PATH")
+mkdir -p -- "$LOG_DIR"
+if [ ! -f "$LOG_PATH" ]; then
+    touch -- "$LOG_PATH"
 fi
-
-# Ensure directory ownership
-chown launcher:launcher "$LOG_DIR"
-
+chown "$RUN_USER:$RUN_USER" "$LOG_PATH" "$LOG_DIR"
+chmod 600 "$LOG_PATH"
+CRON_TEMP=$(mktemp "${CRON_PATH}.XXXXXX")
+SCRIPT_TEMP=''
+trap 'rm -f -- "$CRON_TEMP" ${SCRIPT_TEMP:+"$SCRIPT_TEMP"}' EXIT
+printf '%s\n' '0 2 * * * launcher /home/launcher/backup.sh >> /home/launcher/.launch/cron-backup.log 2>&1' > "$CRON_TEMP"
+chown root:root "$CRON_TEMP"
+chmod 644 "$CRON_TEMP"
+mv -f -- "$CRON_TEMP" "$CRON_PATH"
 echo "Cron file uploaded successfully"

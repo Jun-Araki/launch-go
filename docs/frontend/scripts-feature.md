@@ -1,451 +1,160 @@
-# Scripts Feature - Frontend Implementation Guide
+# Scripts: library, provisioning, and scheduled jobs
 
-## Overview
+## Deployment
 
-Scripts (similar to Laravel Forge Recipes) are reusable Bash scripts that can be executed across multiple servers with variable interpolation and real-time output streaming.
+Run `go run ./cmd/console migrate:run` before starting the updated API and queue
+workers. This feature adds migrations `0076` (provisioning snapshots), `0077`
+(cron script sources), and `0078` (larger MySQL execution output). The last
+migration preserves existing logs and supports the worker's 10 MiB output limit.
 
-## Key Concepts
+Restart both the API and queue workers after deploying the code. Script
+execution depends on the worker; opening a browser monitor does not start it.
 
-- **Personal Scripts**: Scripts owned by a user (team_id is null)
-- **Team Scripts**: Scripts shared with the team (team_id is set)
-- **Batch Execution**: When executing on multiple servers, all executions share a `batch_id`
-- **Variable Interpolation**: Scripts support `{{variable}}` syntax that gets replaced with server values
+Scripts are reusable Bash programs. A personal script is visible to its owner;
+a team script is visible to members of that team in the active team context.
+Only the owner may edit or delete the library entry. Server permissions still
+apply when running or scheduling it.
 
----
+## User workflows
 
-## API Endpoints
+- **Scripts** is the searchable library. Create or edit with the shared shell
+  editor, run on one or more ready servers, and inspect execution history.
+- **Server → Scripts** runs a library script on that server, creates a library
+  script to run, or opens a cron job with the selected script. Scripts created
+  here are saved in the library, not a separate server-only collection.
+- **Create server → Setup scripts** accepts an ordered sequence of saved or
+  inline scripts. These execute after the standard software stack and before
+  the server is marked ready. A failure stops provisioning. Retrying on the same
+  host skips successful steps; provisioning a replacement VM runs them again.
+- **Server → Schedulers** accepts a single command, a saved script, or inline
+  Bash. Editing an installed job updates the host's cron configuration.
 
-### Base URL
-All endpoints require:
-- `Authorization: Bearer <token>` header
-- `X-Team-ID: <team_id>` header
+Provisioning and cron jobs store a copy of the selected content. Editing or
+removing the library entry does not change that copy. Cron editing offers an
+explicit action to copy the latest library version. Execution jobs also capture
+content when queued, so later library edits do not change an already queued run.
 
-### 1. List Scripts
+## Script API
 
-```
-GET /api/scripts
-```
+Authenticated requests use the normal bearer token and active `X-Team-ID`.
 
-**Response:**
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/scripts` | Visible library entries |
+| POST | `/api/scripts` | Create a library entry |
+| GET | `/api/scripts/:id` | Read an accessible script |
+| PUT | `/api/scripts/:id` | Update an owned entry |
+| DELETE | `/api/scripts/:id` | Delete an owned entry |
+| POST | `/api/scripts/:id/execute` | Queue a run on each selected server |
+| GET | `/api/scripts/:id/executions` | Execution history scoped to the active team |
+| GET | `/api/script-executions/:id` | An accessible execution and its current output |
+
+Create/update fields:
+
 ```json
 {
-  "success": true,
-  "data": [
+  "name": "Install diagnostic tools",
+  "run_as": "root",
+  "content": "#!/usr/bin/env bash\napt-get update\napt-get install -y jq",
+  "team_id": "TEAM_ID"
+}
+```
+
+`run_as` is `root` or `local` (the server's configured user). Omit `team_id`
+for a personal entry. Do not use the obsolete `user` field for library scripts.
+
+Execute request:
+
+```json
+{
+  "server_ids": ["SERVER_ID"],
+  "run_as": "root"
+}
+```
+
+The optional `run_as` overrides the library default. The response contains
+`batch_id` and an `executions` array. Each execution has `id`, `script_id`,
+`server_id`, `status`, `exit_code`, `output`, and timestamps. Status progresses
+from `pending` to `running`, then `finished` or `failed`.
+
+The worker starts execution without a browser connection. Closing a dialog or
+leaving the page does not cancel the run. Opening multiple monitors never starts
+additional runs. An arbitrary failed script is not automatically executed again.
+
+## Observing output
+
+Connect to `/scripts/execute?executionId=ID&token=TOKEN&team_id=TEAM_ID` on the
+WebSocket origin. This is an observer, not an execution trigger. It replays the
+stored transcript, streams changes, and closes after a terminal status.
+
+```json
+{"type":"pending","status":"pending"}
+{"type":"started","status":"running"}
+{"type":"output","output":"Installing packages...\n"}
+{"type":"completed","status":"finished","exit_code":0}
+```
+
+Output is inside a typed JSON envelope, so JSON printed by the script remains
+ordinary output. Observer errors use `{"type":"error","message":"..."}`;
+a disconnected observer does not imply the underlying job failed. The UI polls
+the execution endpoint as a fallback and replaces its transcript with the stored
+snapshot, avoiding duplicated output after reconnects. Persisted output is
+limited to 10 MiB per execution.
+
+## Provisioning API
+
+The create-server request optionally includes up to 20 ordered entries:
+
+```json
+{
+  "provisioning_scripts": [
+    {"script_id":"SCRIPT_ID"},
     {
-      "id": "01JCXYZ...",
-      "user_id": "01JCABC...",
-      "team_id": "01JCDEF..." | null,
-      "name": "Clear Application Cache",
-      "user": "root",
-      "content": "#!/bin/bash\ncd /home/{{username}}/{{server_name}}\nphp artisan cache:clear",
-      "created_at": "2026-01-19T10:00:00Z",
-      "updated_at": "2026-01-19T10:00:00Z"
+      "name":"Prepare application directory",
+      "run_as":"local",
+      "content":"mkdir -p ~/apps"
     }
   ]
 }
 ```
 
-### 2. Get Single Script
+Each entry must select `script_id` or provide inline `content`, not both. Saved
+entries inherit their name and default run-as setting. Inline scripts default
+to root. Content is resolved and authorised before any server is allocated.
+Scripts run in isolated Bash processes with failure propagation. Successful
+step identifiers are persisted for provisioning retries.
 
-```
-GET /api/scripts/:id
-```
+## Cron API
 
-**Response:**
-```json
-{
-  "success": true,
-  "data": {
-    "id": "01JCXYZ...",
-    "user_id": "01JCABC...",
-    "team_id": null,
-    "name": "Clear Application Cache",
-    "user": "root",
-    "content": "#!/bin/bash\nphp artisan cache:clear",
-    "created_at": "2026-01-19T10:00:00Z",
-    "updated_at": "2026-01-19T10:00:00Z"
-  }
-}
-```
-
-### 3. Create Script
-
-```
-POST /api/scripts
-```
-
-**Request Body:**
-```json
-{
-  "name": "Clear Application Cache",
-  "user": "root",
-  "content": "#!/bin/bash\nphp artisan cache:clear",
-  "team_id": "01JCDEF..." // optional - omit for personal script
-}
-```
-
-**Validation:**
-- `name`: required, max 255 characters
-- `user`: required, max 255 characters (unix user)
-- `content`: required
-- `team_id`: optional
-
-**Response:** Returns created script object
-
-### 4. Update Script
-
-```
-PUT /api/scripts/:id
-```
-
-**Request Body (all fields optional):**
-```json
-{
-  "name": "Updated Name",
-  "user": "deploy",
-  "content": "#!/bin/bash\nnew content",
-  "team_id": "01JCDEF..." // set to share, null to make personal
-}
-```
-
-**Note:** Only the script owner can update
-
-### 5. Delete Script
-
-```
-DELETE /api/scripts/:id
-```
-
-**Note:** Only the script owner can delete
-
-**Response:** 204 No Content
-
-### 6. Execute Script
-
-```
-POST /api/scripts/:id/execute
-```
-
-**Request Body:**
-```json
-{
-  "server_ids": ["01JSERVER1...", "01JSERVER2..."],
-  "user": "deploy" // optional - overrides script's default user
-}
-```
-
-**Validation:**
-- `server_ids`: required, array with at least 1 server ID
-- `user`: optional
-
-**Response:**
-```json
-{
-  "success": true,
-  "data": {
-    "batch_id": "01JBATCH...",
-    "executions": [
-      {
-        "id": 1,
-        "script_id": "01JCXYZ...",
-        "server_id": "01JSERVER1...",
-        "batch_id": "01JBATCH...",
-        "user": "deploy",
-        "status": "pending",
-        "exit_code": null,
-        "output": null,
-        "started_at": null,
-        "finished_at": null,
-        "created_at": "2026-01-19T10:00:00Z"
-      },
-      {
-        "id": 2,
-        "script_id": "01JCXYZ...",
-        "server_id": "01JSERVER2...",
-        "batch_id": "01JBATCH...",
-        "user": "deploy",
-        "status": "pending",
-        ...
-      }
-    ]
-  }
-}
-```
-
-### 7. List Script Executions
-
-```
-GET /api/scripts/:id/executions
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "data": [
-    {
-      "id": 1,
-      "script_id": "01JCXYZ...",
-      "server_id": "01JSERVER1...",
-      "batch_id": "01JBATCH...",
-      "user": "root",
-      "status": "finished",
-      "exit_code": 0,
-      "output": "Cache cleared successfully!\n",
-      "started_at": "2026-01-19T10:00:05Z",
-      "finished_at": "2026-01-19T10:00:10Z",
-      "created_at": "2026-01-19T10:00:00Z"
-    }
-  ]
-}
-```
-
-### 8. Get Single Execution
-
-```
-GET /api/script-executions/:id
-```
-
-**Response:** Single execution object
-
----
-
-## Execution Status Values
-
-| Status | Description |
-|--------|-------------|
-| `pending` | Execution created, waiting to start |
-| `running` | Script is currently executing on server |
-| `finished` | Script completed successfully (exit code 0) |
-| `failed` | Script failed (non-zero exit code or error) |
-
----
-
-## WebSocket Streaming (Real-time Output)
-
-Script execution uses a **dedicated WebSocket connection per execution** (similar to logs/terminal features). This provides real-time output streaming directly from the server.
-
-### Connection URL
-
-```
-ws://host/scripts/execute?executionId={execution_id}&token={jwt_token}&team_id={team_id}
-```
-
-**Parameters:**
-- `executionId`: The execution ID returned from the execute API
-- `token`: JWT authentication token
-- `team_id`: Current team ID
-
-### Connection Flow
-
-1. **Call execute API** → Returns execution records with IDs
-2. **Open WebSocket connection** per execution (one per server)
-3. **Receive messages** until connection closes
-
-### Message Types
-
-#### 1. Started Message
-
-Sent when script execution begins on the server.
+`POST /api/servers/:serverId/crons` and the corresponding update endpoint use
+the existing `user` and `expression` fields. Choose exactly one source:
 
 ```json
-{
-  "type": "started",
-  "status": "running"
-}
+{"user":"root","expression":"0 3 * * *","command":"/usr/local/bin/cleanup"}
 ```
-
-#### 2. Output Stream (Raw Text)
-
-Script output (stdout/stderr) is streamed as raw text messages, not JSON. Simply append each message to your output display.
-
-```
-Clearing cache...
-Application cache cleared!
-```
-
-**Note:** Output arrives incrementally. Append each chunk to display real-time output in terminal-like UI.
-
-#### 3. Completed Message
-
-Sent when script finishes execution.
-
-**Success:**
-```json
-{
-  "type": "completed",
-  "status": "finished",
-  "exit_code": 0
-}
-```
-
-**Failure:**
-```json
-{
-  "type": "completed",
-  "status": "failed",
-  "exit_code": 1
-}
-```
-
-#### 4. Error Message
-
-Sent if there's a connection/authentication error.
 
 ```json
-{
-  "type": "error",
-  "message": "Authentication failed"
-}
+{"user":"root","expression":"0 3 * * *","script_id":"SCRIPT_ID"}
 ```
 
-### Already Completed Executions
-
-If you connect to an execution that has already finished:
-1. You receive the stored output (if any)
-2. You receive a `completed` message with status and exit_code
-3. Connection closes automatically
-
-### Batch Execution (Multiple Servers)
-
-For batch executions across multiple servers:
-1. Call execute API once → Returns array of executions
-2. Open **separate WebSocket connection** for each execution
-3. Display output in tabs or split view per server
-
-**Example:**
-```javascript
-// After calling execute API
-const { batch_id, executions } = response.data;
-
-// Open WebSocket per server
-executions.forEach(exec => {
-  const ws = new WebSocket(
-    `ws://host/scripts/execute?executionId=${exec.id}&token=${token}&team_id=${teamId}`
-  );
-
-  ws.onmessage = (event) => {
-    try {
-      const msg = JSON.parse(event.data);
-      if (msg.type === 'started') {
-        updateStatus(exec.server_id, 'running');
-      } else if (msg.type === 'completed') {
-        updateStatus(exec.server_id, msg.status);
-      } else if (msg.type === 'error') {
-        showError(exec.server_id, msg.message);
-      }
-    } catch {
-      // Raw output text
-      appendOutput(exec.server_id, event.data);
-    }
-  };
-});
-```
-
----
-
-## Variable Interpolation
-
-Users can use these variables in script content. They are replaced with actual server values at execution time.
-
-| Variable | Description | Example Value |
-|----------|-------------|---------------|
-| `{{server_id}}` | Server's unique ID | `01JSERVER123...` |
-| `{{server_name}}` | Server's display name | `production-web-01` |
-| `{{ip_address}}` | Server's public IPv4 | `164.92.105.42` |
-| `{{private_ip_address}}` | Server's private IPv4 | `10.0.0.5` |
-| `{{username}}` | SSH username | `forge` |
-| `{{db_password}}` | Database password | `secret123` |
-| `{{server_type}}` | Server type | `web` |
-
-**Example Script:**
-```bash
-#!/bin/bash
-echo "Deploying to {{server_name}} ({{ip_address}})"
-cd /home/{{username}}/myapp
-git pull origin main
-php artisan migrate --force
-```
-
----
-
-## UI Components Needed
-
-### 1. Scripts List Page
-- List all scripts (personal + team shared)
-- Show badge/indicator for "Team" vs "Personal" scripts
-- Actions: Edit, Delete, Execute
-- Quick execute button
-
-### 2. Create/Edit Script Form
-- Name input
-- Unix User input (default: "root")
-- Content textarea (code editor with syntax highlighting recommended)
-- Team sharing toggle (checkbox to share with team)
-- Variable reference/help section
-
-### 3. Execute Script Modal/Page
-- Multi-select server picker
-- Optional user override input
-- Execute button
-- Show which servers will run the script
-
-### 4. Execution Monitor
-- Real-time output display (terminal-like)
-- For batch executions: tabs or split view per server
-- Status indicators per server
-- Exit code display
-- Timestamps
-
-### 5. Execution History
-- List past executions for a script
-- Filter by status
-- View output of past executions
-
----
-
-## UI Flow Example
-
-1. **User navigates to Scripts page** → Shows list of scripts
-2. **User clicks "New Script"** → Create form opens
-3. **User fills form and saves** → Script created, returns to list
-4. **User clicks "Execute" on a script** → Server selection modal opens
-5. **User selects servers and clicks "Run"** →
-   - API returns batch_id and execution records
-   - UI opens execution monitor
-   - WebSocket events update output in real-time
-6. **Execution completes** → Final status shown, output saved
-
----
-
-## Error Handling
-
-| HTTP Status | Meaning |
-|-------------|---------|
-| 400 | Validation error (check `errors` field) |
-| 401 | Unauthorized (invalid/expired token) |
-| 404 | Script or execution not found |
-| 403 | Forbidden (not owner, trying to update/delete) |
-| 500 | Server error |
-
-**Validation Error Response:**
 ```json
-{
-  "success": false,
-  "message": "Validation failed",
-  "errors": {
-    "name": ["The name field is required"],
-    "server_ids": ["At least one server must be selected"]
-  }
-}
+{"user":"root","expression":"0 3 * * *","script_content":"#!/usr/bin/env bash\necho scheduled"}
 ```
 
----
+Responses include `source` (`command`, `saved_script`, or `inline_script`),
+`script_id`, `script_name`, and `script_content` as applicable. Script bodies are
+installed as managed files on the host, not embedded as multiline crontab
+commands. Removing the cron job also removes its managed script file.
 
-## Permissions
+An update omitting source fields preserves its saved copy. Selecting a new
+`script_id` copies that library version; sending `script_content` switches to an
+inline script; sending `command` switches to command mode. A schedule-only edit
+does not require the original library entry to still exist.
 
-- **View**: User can see their own scripts + team scripts
-- **Create**: Any authenticated user
-- **Update**: Only script owner
-- **Delete**: Only script owner
-- **Execute**: User can execute any script they can view, on servers in their team
+## Template variables
+
+Library, provisioning, and cron scripts resolve these values for their target
+server: `{{server_id}}`, `{{server_name}}`, `{{ip_address}}`,
+`{{private_ip_address}}`, `{{username}}`, `{{db_password}}`, `{{server_type}}`.
+These are textual replacements, not shell escaping. Quote values appropriately
+for the Bash code in which they appear. Avoid printing passwords in output.

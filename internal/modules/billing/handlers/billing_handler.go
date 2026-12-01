@@ -106,21 +106,21 @@ func (h *BillingHandler) GenerateCheckoutURL(r *fiberctx.Request, req *dto.Gener
 }
 
 // CancelSubscription cancels a subscription
-func (h *BillingHandler) CancelSubscription(c *fiber.Ctx, req *dto.CancelSubscriptionRequest) error {
-	if err := h.service.CancelSubscription(c.Context(), req.SubscriptionID); err != nil {
-		return fiberctx.HandleError(c, err)
+func (h *BillingHandler) CancelSubscription(r *fiberctx.Request, req *dto.CancelSubscriptionRequest) error {
+	if err := h.service.CancelSubscription(r.Context(), r.TeamID, req.SubscriptionID); err != nil {
+		return fiberctx.HandleError(r.Ctx, err)
 	}
 
-	return fiberctx.OK(c, "Subscription cancelled successfully", nil)
+	return fiberctx.OK(r.Ctx, "Subscription cancelled successfully", nil)
 }
 
 // ResumeSubscription resumes a cancelled subscription
-func (h *BillingHandler) ResumeSubscription(c *fiber.Ctx, req *dto.ResumeSubscriptionRequest) error {
-	if err := h.service.ResumeSubscription(c.Context(), req.SubscriptionID); err != nil {
-		return fiberctx.HandleError(c, err)
+func (h *BillingHandler) ResumeSubscription(r *fiberctx.Request, req *dto.ResumeSubscriptionRequest) error {
+	if err := h.service.ResumeSubscription(r.Context(), r.TeamID, req.SubscriptionID); err != nil {
+		return fiberctx.HandleError(r.Ctx, err)
 	}
 
-	return fiberctx.OK(c, "Subscription resumed successfully", nil)
+	return fiberctx.OK(r.Ctx, "Subscription resumed successfully", nil)
 }
 
 // GetSubscriptions returns all subscriptions for the current team
@@ -140,16 +140,16 @@ func (h *BillingHandler) GetSubscriptions(r *fiberctx.Request) error {
 }
 
 // GetSubscription returns a specific subscription
-func (h *BillingHandler) GetSubscription(c *fiber.Ctx) error {
-	id := c.Params("id")
+func (h *BillingHandler) GetSubscription(r *fiberctx.Request) error {
+	id := r.Params("id")
 
-	subscription, err := h.service.GetSubscriptionByID(c.Context(), id)
+	subscription, err := h.service.GetSubscriptionByID(r.Context(), r.TeamID, id)
 	if err != nil {
-		return fiberctx.HandleError(c, err)
+		return fiberctx.HandleError(r.Ctx, err)
 	}
 
 	plan := h.service.GetPlanByProductID(subscription.ProductID)
-	return fiberctx.OK(c, "Subscription retrieved", dto.ToSubscriptionResponse(subscription, plan, ""))
+	return fiberctx.OK(r.Ctx, "Subscription retrieved", dto.ToSubscriptionResponse(subscription, plan, ""))
 }
 
 // GetOrders returns all orders for the current team

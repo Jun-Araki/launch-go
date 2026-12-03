@@ -22,6 +22,12 @@ import (
 // TypeRunBackup is the task type for database backups.
 const TypeRunBackup = "docker:run_backup"
 
+// runBackupJobTimeout bounds the whole queue job. Without it asynq applies its
+// 30-minute default and cancels the job while the dump task, which is allowed
+// 60 minutes, is still running. It covers the dump (60 minutes), the retention
+// prune that follows it (10 minutes) and some slack for the SSH round-trips.
+const runBackupJobTimeout = 75 * time.Minute
+
 // RunBackupPayload identifies a database backup run.
 type RunBackupPayload struct {
 	BackupID   string `json:"backup_id"`
@@ -472,7 +478,7 @@ func NewRunBackupTask(
 		TeamID:     teamID,
 		RunID:      runID,
 		Source:     source,
-	}, pkgjobs.Dedup("docker-run-backup", backupID, dedupKey))
+	}, pkgjobs.Dedup("docker-run-backup", backupID, dedupKey), asynq.Timeout(runBackupJobTimeout))
 }
 
 func (j *RunBackupJob) loadProviderS3Creds(

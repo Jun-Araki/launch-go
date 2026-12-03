@@ -7,6 +7,7 @@ import (
 	"text/template"
 
 	"github.com/kkz6/launch-go/internal/modules/docker/templates"
+	dockertypes "github.com/kkz6/launch-go/internal/modules/docker/types"
 )
 
 // ApplicationWorkflowData is the typed input for the application
@@ -28,6 +29,12 @@ type ApplicationWorkflowData struct {
 	WebhookVariable   string
 	Branch            string
 	DockerfilePath    string
+	// BuildContext is the docker build context, relative to the repo root.
+	// Empty means the repo root ("."). DockerfilePath stays relative to the
+	// repo root regardless — build-push-action resolves `file` against the
+	// workspace, not the context. A monorepo app whose Dockerfile does
+	// `COPY go.mod ./` from its own folder needs this set to that folder.
+	BuildContext string
 	// BuildType is the chosen builder: "dockerfile" | "nixpacks" | "".
 	// Empty means auto-detect (by Dockerfile presence) in the workflow;
 	// a non-empty value is honoured verbatim so an explicit choice isn't
@@ -110,6 +117,10 @@ func RenderApplicationWorkflow(data ApplicationWorkflowData) (string, error) {
 	if data.WebhookVariable == "" {
 		data.WebhookVariable = "LAUNCH_WEBHOOK_URL"
 	}
+	// Normalised here as well as at the request layer: the value is written
+	// into YAML and a shell command, so an unexpected row falls back to the
+	// repo root instead of reaching the committed workflow.
+	data.BuildContext = dockertypes.BuildContextOrDefault(data.BuildContext)
 	if err := validateApplicationData(data); err != nil {
 		return "", err
 	}

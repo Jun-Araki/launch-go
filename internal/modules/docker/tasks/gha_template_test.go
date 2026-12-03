@@ -104,6 +104,85 @@ func TestRenderApplicationWorkflow_BuildTypeBranches(t *testing.T) {
 	assert.NotContains(t, auto, "Build method is 'dockerfile' but")
 }
 
+// TestRenderApplicationWorkflow_BuildContext pins the docker build context.
+// Unset keeps the repo root, so existing apps render the same build step. A
+// monorepo app builds from its own folder while `file` stays relative to the
+// repo root, which is how build-push-action resolves it.
+func TestRenderApplicationWorkflow_BuildContext(t *testing.T) {
+	base := func(bt, buildContext string) ApplicationWorkflowData {
+		return ApplicationWorkflowData{
+			Branch:            "main",
+			DockerfilePath:    "apps/api/Dockerfile",
+			BuildContext:      buildContext,
+			BuildType:         bt,
+			LaunchBaseURL:     "https://launchctl.io",
+			AppID:             "01HJX",
+			ImagePackage:      "kkz6/testapp",
+			Platform:          "linux/amd64",
+			DeployTokenSecret: "LAUNCH_DEPLOY_TOKEN_TESTAPP",
+		}
+	}
+
+	root, err := RenderApplicationWorkflow(base("dockerfile", ""))
+	require.NoError(t, err)
+	assert.Contains(t, root, "context: .\n")
+	assert.Contains(t, root, "file: apps/api/Dockerfile")
+
+	mono, err := RenderApplicationWorkflow(base("dockerfile", "apps/api"))
+	require.NoError(t, err)
+	assert.Contains(t, mono, "context: apps/api\n")
+	assert.Contains(t, mono, "file: apps/api/Dockerfile")
+	assert.NotContains(t, mono, "context: .\n")
+
+	nixpacks, err := RenderApplicationWorkflow(base("nixpacks", "apps/api"))
+	require.NoError(t, err)
+	assert.Contains(t, nixpacks, `nixpacks build "apps/api" --name "$IMAGE"`)
+
+	// Auto renders both builders; each one gets the context.
+	auto, err := RenderApplicationWorkflow(base("", "apps/api"))
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(auto, "context: apps/api\n"))
+	assert.Contains(t, auto, `nixpacks build "apps/api" --name "$IMAGE"`)
+
+	// A value that is not a plain relative path never reaches the YAML.
+	bad, err := RenderApplicationWorkflow(base("dockerfile", "apps/api\n          push: false"))
+	require.NoError(t, err)
+	assert.Contains(t, bad, "context: .\n")
+	assert.NotContains(t, bad, "push: false")
+}
+
+// TestRenderWorkflow_ConcurrencyGroupPerWorkload pins that each workload gets
+// its own concurrency group. Concurrency groups are repository-wide, and a
+// group holds one running and one pending run: with a shared name, a second
+// push cancels the pending deploy of another application in the same repo.
+func TestRenderWorkflow_ConcurrencyGroupPerWorkload(t *testing.T) {
+	render := func(appID string) string {
+		out, err := RenderApplicationWorkflow(ApplicationWorkflowData{
+			Branch:            "main",
+			DockerfilePath:    "Dockerfile",
+			LaunchBaseURL:     "https://launchctl.io",
+			AppID:             appID,
+			ImagePackage:      "kkz6/testapp",
+			Platform:          "linux/amd64",
+			DeployTokenSecret: "LAUNCH_DEPLOY_TOKEN_TESTAPP",
+		})
+		require.NoError(t, err)
+		return out
+	}
+	api := render("01APIAPP")
+	web := render("01WEBAPP")
+	assert.Contains(t, api, "group: launch-deploy-01APIAPP-${{ github.ref }}")
+	assert.Contains(t, web, "group: launch-deploy-01WEBAPP-${{ github.ref }}")
+	assert.NotContains(t, api, "group: launch-deploy-${{ github.ref }}")
+
+	compose, err := RenderComposeWorkflow(ComposeWorkflowData{
+		Branch: "main", ComposeFilePath: "docker-compose.yml",
+		LaunchBaseURL: "https://launchctl.io", ComposeID: "01STACK", ImagePackage: "kkz6/teststack", Platform: "linux/amd64",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, compose, "group: launch-deploy-01STACK-${{ github.ref }}")
+}
+
 // TestRenderApplicationWorkflow_AllBuildTypesValidYAML guards the build-type
 // branching: every branch (auto / dockerfile / nixpacks) must still parse as
 // valid YAML. A whitespace slip in one of the conditional arms would otherwise

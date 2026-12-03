@@ -85,6 +85,11 @@ type GitSourceInput struct {
 	// DockerfilePath, when BuildType=dockerfile, overrides the default
 	// `./Dockerfile`. Useful for monorepos.
 	DockerfilePath *string `json:"dockerfile_path,omitempty" validate:"omitempty,max=512"`
+	// BuildContext is the docker build context, relative to the repo root.
+	// Omitted or "." means the repo root. DockerfilePath stays relative to
+	// the repo root. Useful for monorepos whose Dockerfile copies files
+	// relative to its own folder.
+	BuildContext *string `json:"build_context,omitempty" validate:"omitempty,max=512"`
 	// BuildLocation switches the build pipeline between on-server
 	// `docker build` (default) and GitHub Actions ("github_actions").
 	// When github_actions, the create service mints a deploy token,
@@ -117,6 +122,10 @@ type UpdateApplicationRequest struct {
 	// DockerfilePath is the path to the Dockerfile within the repo; only
 	// meaningful when BuildType is "dockerfile".
 	DockerfilePath *string `json:"dockerfile_path,omitempty" validate:"omitempty,max=512"`
+	// BuildContext is the docker build context, relative to the repo root.
+	// An empty string or "." resets it to the repo root. Applies to every
+	// build type.
+	BuildContext *string `json:"build_context,omitempty" validate:"omitempty,max=512"`
 }
 
 // CreateComposeRequest registers a docker-compose stack inside a project.

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: launch-deploy-${{ github.ref }}
+  group: launch-deploy-01HJXVHGRGTQRX4P0G3Y8R6CK8-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

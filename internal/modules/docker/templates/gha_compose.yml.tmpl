@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: launch-deploy-${{ "{{" }} github.ref {{ "}}" }}
+  group: launch-deploy-{{.ComposeID}}-${{ "{{" }} github.ref {{ "}}" }}
   cancel-in-progress: false
 
 jobs:

@@ -131,6 +131,60 @@ func TestBuildDeployScript_Git_DefaultDockerfilePath(t *testing.T) {
 	mustContain(t, s, `BUILD_TYPE="dockerfile"`)
 }
 
+// The build context defaults to the repo root, so apps created before the
+// setting existed build exactly as they did.
+func TestBuildDeployScript_Git_DefaultBuildContext(t *testing.T) {
+	s := buildDeployScript(DeployConfig{
+		DeploymentID:  "01HZ",
+		ProjectSlug:   "acme",
+		AppSlug:       "api",
+		ContainerName: "launch-acme-api",
+		SourceType:    dockertypes.SourceTypeGit,
+		GitRepo:       "https://github.com/acme/api",
+		GitBranch:     "main",
+		BuildType:     dockertypes.BuildTypeDockerfile,
+	})
+	mustContain(t, s, `BUILD_CONTEXT="."`)
+}
+
+// A monorepo app builds from its own folder while the Dockerfile path stays
+// relative to the repo root. Both builders receive the context.
+func TestBuildDeployScript_Git_CustomBuildContext(t *testing.T) {
+	s := buildDeployScript(DeployConfig{
+		DeploymentID:   "01HZ",
+		ProjectSlug:    "acme",
+		AppSlug:        "api",
+		ContainerName:  "launch-acme-api",
+		SourceType:     dockertypes.SourceTypeGit,
+		GitRepo:        "https://github.com/acme/mono",
+		GitBranch:      "main",
+		BuildType:      dockertypes.BuildTypeDockerfile,
+		DockerfilePath: "apps/api/Dockerfile",
+		BuildContext:   "apps/api",
+	})
+	mustContain(t, s, `DOCKERFILE_PATH="apps/api/Dockerfile"`)
+	mustContain(t, s, `BUILD_CONTEXT="apps/api"`)
+	mustContain(t, s, `-f "${DOCKERFILE_PATH}" "${BUILD_CONTEXT}"`)
+	mustContain(t, s, `nixpacks build "${BUILD_CONTEXT}" --name "${DOCKER_IMAGE}"`)
+}
+
+// A stored value that is not a plain relative path never reaches the script.
+func TestBuildDeployScript_Git_InvalidBuildContextFallsBack(t *testing.T) {
+	s := buildDeployScript(DeployConfig{
+		DeploymentID:  "01HZ",
+		ProjectSlug:   "acme",
+		AppSlug:       "api",
+		ContainerName: "launch-acme-api",
+		SourceType:    dockertypes.SourceTypeGit,
+		GitRepo:       "https://github.com/acme/api",
+		GitBranch:     "main",
+		BuildType:     dockertypes.BuildTypeDockerfile,
+		BuildContext:  "../../etc",
+	})
+	mustContain(t, s, `BUILD_CONTEXT="."`)
+	mustNotContain(t, s, "../../etc")
+}
+
 func TestBuildDeployScript_Dockerfile_QuotedHeredoc(t *testing.T) {
 	contents := "FROM alpine:3.20\nENV FOO=$BAR\nCMD [\"echo\", \"hi\"]\n"
 	s := buildDeployScript(DeployConfig{
@@ -407,7 +461,7 @@ ghp_xxx`)
 
 	// docker build line includes the array expansion BEFORE -t so the
 	// flags land before image-tag and context positional args.
-	mustContain(t, s, `docker build "${BUILD_SECRET_FLAGS[@]}" -t "${DOCKER_IMAGE}" -f "${DOCKERFILE_PATH}" .`)
+	mustContain(t, s, `docker build "${BUILD_SECRET_FLAGS[@]}" -t "${DOCKER_IMAGE}" -f "${DOCKERFILE_PATH}" "${BUILD_CONTEXT}"`)
 
 	// Post-build cleanup removes BSEC_DIR explicitly (belt-and-braces;
 	// the trap would also catch a later failure).

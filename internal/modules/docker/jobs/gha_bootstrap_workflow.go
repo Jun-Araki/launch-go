@@ -241,6 +241,8 @@ func (j *GHABootstrapWorkflowJob) handleApplication(ctx context.Context) error {
 	// falls back to the repo-root "Dockerfile" and a custom location like
 	// "docker/Dockerfile" is silently ignored.
 	cfg.DockerfilePath = resolveAppDockerfilePath(app.BuildConfig, cfg.DockerfilePath)
+	// The build context lives in build_config too. Empty = repo root.
+	cfg.BuildContext = resolveAppBuildContext(app.BuildConfig)
 
 	// Give this application its OWN GHCR package (#100), so two apps from
 	// one repo are isolated into separate packages rather than sharing the
@@ -839,8 +841,13 @@ type ghaSourceConfig struct {
 	Repo               string
 	Branch             string
 	DockerfilePath     string
-	ComposeFilePath    string
-	WorkflowPath       string
+	// BuildContext is the application's docker build context relative to
+	// the repo root ("." when unset). Set from the application row's
+	// build_config in handleApplication; irrelevant for compose, where each
+	// service declares its own context in the compose file.
+	BuildContext    string
+	ComposeFilePath string
+	WorkflowPath    string
 	// DeployTokenSecret is the GitHub repo-secret NAME that holds this
 	// workload's deploy token. Namespaced per application so multiple apps
 	// can share one repo without overwriting each other's token (empty →
@@ -911,6 +918,18 @@ func resolveAppDockerfilePath(buildConfig dbtype.JSONMap, fallback string) strin
 		}
 	}
 	return fallback
+}
+
+// resolveAppBuildContext returns the docker build context for an application's
+// rendered workflow, read from build_config["build_context"]. Missing, empty
+// or invalid values resolve to the repo root.
+func resolveAppBuildContext(buildConfig dbtype.JSONMap) string {
+	if buildConfig != nil {
+		if p, ok := buildConfig["build_context"].(string); ok {
+			return dockertypes.BuildContextOrDefault(p)
+		}
+	}
+	return dockertypes.DefaultBuildContext
 }
 
 // appDeployTokenSecretName returns the per-application GitHub repo-secret name
@@ -1265,6 +1284,7 @@ func (j *GHABootstrapWorkflowJob) renderWorkflow(
 		return dockertasks.RenderApplicationWorkflow(dockertasks.ApplicationWorkflowData{
 			Branch:            cfg.Branch,
 			DockerfilePath:    cfg.DockerfilePath,
+			BuildContext:      cfg.BuildContext,
 			BuildType:         cfg.BuildType,
 			LaunchBaseURL:     j.Payload.LaunchBaseURL,
 			AppID:             id,

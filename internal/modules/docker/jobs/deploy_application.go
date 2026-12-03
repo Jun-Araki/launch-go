@@ -665,6 +665,9 @@ func hydrateSourceConfig(cfg *tasks.DeployConfig, app *models.Application) {
 		if v, ok := build["dockerfile_path"].(string); ok {
 			cfg.DockerfilePath = v
 		}
+		if v, ok := build["build_context"].(string); ok {
+			cfg.BuildContext = v
+		}
 
 	case dockertypes.SourceTypeDockerfile:
 		if v, ok := src["contents"].(string); ok {

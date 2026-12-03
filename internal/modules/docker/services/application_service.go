@@ -288,11 +288,16 @@ func (s *ApplicationService) applyBuildConfigUpdate(
 	ctx context.Context, app *models.Application, teamID, serverID string,
 	req *dto.UpdateApplicationRequest,
 ) error {
-	if req.BuildType == nil && req.DockerfilePath == nil {
+	if req.BuildType == nil && req.DockerfilePath == nil && req.BuildContext == nil {
 		return nil
 	}
 	if app.SourceType != dockertypes.SourceTypeGit {
 		return fiberutil.BadRequest("Build settings can only be changed on git-source applications")
+	}
+	if req.BuildContext != nil {
+		if _, err := dockertypes.NormalizeBuildContext(*req.BuildContext); err != nil {
+			return fiberutil.BadRequest(buildContextErrorMessage)
+		}
 	}
 
 	newBuildType, newConfig, changed := resolveBuildConfigChange(app.BuildType, app.BuildConfig, req)
@@ -374,9 +379,28 @@ func resolveBuildConfigChange(
 	if newType != nil {
 		newTypeStr = string(*newType)
 	}
-	changed := oldTypeStr != newTypeStr || oldPath != newPath
+	// The build context applies to every build type, so it is kept across a
+	// build-type switch. The caller validates the request value first; an
+	// invalid one is ignored here rather than stored.
+	oldContext, _ := currentConfig["build_context"].(string)
+	newContext := oldContext
+	if req.BuildContext != nil {
+		if normalized, err := dockertypes.NormalizeBuildContext(*req.BuildContext); err == nil {
+			newContext = normalized
+		}
+	}
+	if newContext != "" {
+		newConfig["build_context"] = newContext
+	} else {
+		delete(newConfig, "build_context")
+	}
+
+	changed := oldTypeStr != newTypeStr || oldPath != newPath || oldContext != newContext
 	return newType, newConfig, changed
 }
+
+// buildContextErrorMessage is the 400 body for a rejected build context.
+const buildContextErrorMessage = "Build context must be a relative path inside the repository, using only letters, digits, '.', '_', '-' and '/'"
 
 // DeleteApplication soft-deletes the row AND dispatches a docker
 // stop + docker rm task for the container the deploy job would have
@@ -1253,6 +1277,15 @@ func buildSourceConfig(req *dto.CreateApplicationRequest) (
 		buildConfig = dbtype.JSONMap{}
 		if req.Git.DockerfilePath != nil && strings.TrimSpace(*req.Git.DockerfilePath) != "" {
 			buildConfig["dockerfile_path"] = strings.TrimSpace(*req.Git.DockerfilePath)
+		}
+		if req.Git.BuildContext != nil {
+			buildContext, err := dockertypes.NormalizeBuildContext(*req.Git.BuildContext)
+			if err != nil {
+				return nil, nil, nil, fiberutil.BadRequest(buildContextErrorMessage)
+			}
+			if buildContext != "" {
+				buildConfig["build_context"] = buildContext
+			}
 		}
 
 	case "dockerfile":

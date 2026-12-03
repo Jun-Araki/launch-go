@@ -44,6 +44,9 @@ type DeployConfig struct {
 	GitBranch      string
 	BuildType      dockertypes.BuildType
 	DockerfilePath string
+	// BuildContext is the docker build context relative to the repo root.
+	// Empty means the repo root. DockerfilePath stays repo-root-relative.
+	BuildContext string
 	// Dockerfile source (raw paste).
 	DockerfileContents string
 
@@ -471,6 +474,7 @@ echo '** Build image **'
 DOCKER_IMAGE="launch/${PROJECT_SLUG}-${APP_SLUG}:${DEPLOY_ID}"
 BUILD_TYPE=%q
 DOCKERFILE_PATH=%q
+BUILD_CONTEXT=%q
 
 # Auto-detect: if the user picked nixpacks but a Dockerfile sits at the
 # given path, prefer it. Saves a footgun for repos that have a Dockerfile
@@ -478,7 +482,7 @@ DOCKERFILE_PATH=%q
 if [ "${BUILD_TYPE}" = "nixpacks" ] && [ -f "${DOCKERFILE_PATH}" ]; then
   BUILD_TYPE="dockerfile"
 fi
-`, cfg.GitBranch, cfg.GitRepo, cfg.BuildType, dockerfilePath)
+`, cfg.GitBranch, cfg.GitRepo, cfg.BuildType, dockerfilePath, dockertypes.BuildContextOrDefault(cfg.BuildContext))
 
 	// Build secrets prelude must come BEFORE the build invocation so
 	// BUILD_SECRET_FLAGS is in scope when docker build runs.
@@ -490,7 +494,7 @@ fi
 	b.WriteString(`
 case "${BUILD_TYPE}" in
   dockerfile)
-    docker build "${BUILD_SECRET_FLAGS[@]}" -t "${DOCKER_IMAGE}" -f "${DOCKERFILE_PATH}" .
+    docker build "${BUILD_SECRET_FLAGS[@]}" -t "${DOCKER_IMAGE}" -f "${DOCKERFILE_PATH}" "${BUILD_CONTEXT}"
     ;;
   nixpacks)
     if [ "${#BUILD_SECRET_FLAGS[@]}" -gt 0 ]; then
@@ -500,7 +504,7 @@ case "${BUILD_TYPE}" in
       echo "nixpacks not installed on this server" >&2
       exit 1
     fi
-    nixpacks build . --name "${DOCKER_IMAGE}"
+    nixpacks build "${BUILD_CONTEXT}" --name "${DOCKER_IMAGE}"
     ;;
   *)
     echo "unsupported build type: ${BUILD_TYPE}" >&2

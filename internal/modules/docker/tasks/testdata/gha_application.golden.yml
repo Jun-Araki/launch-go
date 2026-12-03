@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: launch-deploy-${{ github.ref }}
+  group: launch-deploy-01HJXVHGRGTQRX4P0G3Y8R6CK7-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSL https://nixpacks.com/install.sh | bash
-          nixpacks build . --name "$IMAGE"
+          nixpacks build "." --name "$IMAGE"
           docker push "$IMAGE"
 
       - name: Mint GHCR pull token

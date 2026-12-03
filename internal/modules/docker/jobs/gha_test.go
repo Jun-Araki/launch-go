@@ -534,6 +534,30 @@ func TestResolveAppDockerfilePath(t *testing.T) {
 	})
 }
 
+// TestResolveAppBuildContext verifies the GHA bootstrap reads the build
+// context from the application's build_config and falls back to the repo root
+// for anything missing or unusable.
+func TestResolveAppBuildContext(t *testing.T) {
+	cases := []struct {
+		name   string
+		config dbtype.JSONMap
+		want   string
+	}{
+		{"set", dbtype.JSONMap{"build_context": "apps/api"}, "apps/api"},
+		{"normalised", dbtype.JSONMap{"build_context": "  ./apps/api/  "}, "apps/api"},
+		{"empty", dbtype.JSONMap{"build_context": ""}, "."},
+		{"missing key", dbtype.JSONMap{"dockerfile_path": "apps/api/Dockerfile"}, "."},
+		{"nil build_config", nil, "."},
+		{"non-string value", dbtype.JSONMap{"build_context": 123}, "."},
+		{"escapes the repo", dbtype.JSONMap{"build_context": "../other"}, "."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, resolveAppBuildContext(tc.config))
+		})
+	}
+}
+
 // TestPerAppGHANaming locks in the per-app namespacing that lets multiple
 // applications share one repo without colliding on the deploy-token secret or
 // workflow file (the cross-app deploy 401, #83).

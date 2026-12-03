@@ -84,6 +84,70 @@ func TestResolveBuildConfigChange_PathOnlyKeepsType(t *testing.T) {
 	}
 }
 
+// Setting a build context stores the normalised value and reports a change,
+// which is what marks a GitHub Actions workflow out of sync.
+func TestResolveBuildConfigChange_SetsBuildContext(t *testing.T) {
+	cur := btptr(dockertypes.BuildTypeDockerfile)
+	_, cfg, changed := resolveBuildConfigChange(cur, dbtype.JSONMap{"dockerfile_path": "apps/api/Dockerfile"}, &dto.UpdateApplicationRequest{
+		BuildContext: strptr("  ./apps/api/  "),
+	})
+	if !changed {
+		t.Fatal("expected changed=true")
+	}
+	if got := cfg["build_context"]; got != "apps/api" {
+		t.Errorf("build_context = %v, want normalised 'apps/api'", got)
+	}
+	if got := cfg["dockerfile_path"]; got != "apps/api/Dockerfile" {
+		t.Errorf("dockerfile_path = %v, want it preserved", got)
+	}
+}
+
+// "." and "" both mean the repo root, which is stored as an absent key.
+func TestResolveBuildConfigChange_RootClearsBuildContext(t *testing.T) {
+	cur := btptr(dockertypes.BuildTypeDockerfile)
+	for _, root := range []string{"", ".", "./"} {
+		_, cfg, changed := resolveBuildConfigChange(cur, dbtype.JSONMap{"build_context": "apps/api"}, &dto.UpdateApplicationRequest{
+			BuildContext: strptr(root),
+		})
+		if !changed {
+			t.Errorf("root %q: expected changed=true", root)
+		}
+		if _, ok := cfg["build_context"]; ok {
+			t.Errorf("root %q: build_context should be removed, got %v", root, cfg["build_context"])
+		}
+	}
+}
+
+// The build context applies to nixpacks and auto builds as well, so a
+// build-type switch must not drop it the way it drops the dockerfile path.
+func TestResolveBuildConfigChange_BuildContextSurvivesTypeSwitch(t *testing.T) {
+	cur := btptr(dockertypes.BuildTypeDockerfile)
+	for _, bt := range []string{"nixpacks", "auto"} {
+		_, cfg, _ := resolveBuildConfigChange(cur, dbtype.JSONMap{
+			"dockerfile_path": "apps/api/Dockerfile",
+			"build_context":   "apps/api",
+		}, &dto.UpdateApplicationRequest{BuildType: strptr(bt)})
+		if cfg["build_context"] != "apps/api" {
+			t.Errorf("%s: build_context = %v, want apps/api", bt, cfg["build_context"])
+		}
+	}
+}
+
+// An update that omits the build context leaves the stored one alone.
+func TestResolveBuildConfigChange_OmittedBuildContextUnchanged(t *testing.T) {
+	cur := btptr(dockertypes.BuildTypeDockerfile)
+	_, cfg, changed := resolveBuildConfigChange(cur, dbtype.JSONMap{
+		"dockerfile_path": "apps/api/Dockerfile",
+		"build_context":   "apps/api",
+	}, &dto.UpdateApplicationRequest{DockerfilePath: strptr("apps/api/Dockerfile")})
+	if changed {
+		t.Error("expected changed=false when nothing differs")
+	}
+	if cfg["build_context"] != "apps/api" {
+		t.Errorf("build_context = %v, want apps/api", cfg["build_context"])
+	}
+}
+
 // Switching to auto clears the build type to nil and drops the dockerfile path.
 func TestResolveBuildConfigChange_AutoClearsType(t *testing.T) {
 	cur := btptr(dockertypes.BuildTypeDockerfile)

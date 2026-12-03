@@ -18,6 +18,12 @@ import (
 
 const TypeRunManualBackup = "backup:run_manual"
 
+// runBackupJobTimeout bounds the whole queue job. Without it asynq applies its
+// 30-minute default and cancels the job while the backup task, which is
+// allowed 60 minutes, is still running. The extra five minutes cover the SSH
+// round-trips around the task.
+const runBackupJobTimeout = 65 * time.Minute
+
 // RunManualBackupJob executes a queued server backup.
 type RunManualBackupJob struct {
 	Deps    *JobDeps
@@ -590,9 +596,14 @@ func NewRunManualBackupTask(
 		UserID:   userID,
 	}
 	if jobID == "" {
-		return pkgjobs.Task(TypeRunManualBackup, payload)
+		return pkgjobs.Task(TypeRunManualBackup, payload, asynq.Timeout(runBackupJobTimeout))
 	}
-	return pkgjobs.TaskWithID(TypeRunManualBackup, payload, runManualBackupTaskID(jobID))
+	return pkgjobs.TaskWithID(
+		TypeRunManualBackup,
+		payload,
+		runManualBackupTaskID(jobID),
+		asynq.Timeout(runBackupJobTimeout),
+	)
 }
 
 func NewRunScheduledBackupTask(
@@ -610,6 +621,7 @@ func NewRunScheduledBackupTask(
 		TypeRunManualBackup,
 		payload,
 		scheduledBackupTaskID(backupID, scheduledAt),
+		asynq.Timeout(runBackupJobTimeout),
 	)
 }
 

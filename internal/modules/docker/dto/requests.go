@@ -373,6 +373,12 @@ type ConfigureBackupRequest struct {
 	NotifyOnFailure bool    `json:"notify_on_failure"`
 	CronSchedule    *string `json:"cron_schedule,omitempty" validate:"omitempty,max=64"`
 	Enabled         bool    `json:"enabled"`
+	// EncryptionPublicKey is an optional age X25519 recipient ("age1…").
+	// When set, dumps are encrypted on the server before upload. Omitting
+	// the field keeps the stored key, so a client that does not know about
+	// it cannot switch encryption off by accident; an empty string clears
+	// it. The format and checksum are validated in the service.
+	EncryptionPublicKey *string `json:"encryption_public_key,omitempty" validate:"omitempty,max=128"`
 }
 
 // RestoreBackupRequest identifies which past run to restore from, and

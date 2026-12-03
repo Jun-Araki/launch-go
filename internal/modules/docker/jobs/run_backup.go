@@ -187,6 +187,9 @@ func (j *RunBackupJob) Handle(ctx context.Context) error {
 		SecretKey:      s3Creds.Secret,
 		ForcePathStyle: s3Creds.ForcePathStyle,
 	}
+	if backup.EncryptionPublicKey != nil {
+		cfg.EncryptionPublicKey = *backup.EncryptionPublicKey
+	}
 
 	runID := run.ID
 	markerHandler := j.progressMarkerHandler(db.ID, backup.ID, runID, server.ID)

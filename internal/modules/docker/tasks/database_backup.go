@@ -34,6 +34,13 @@ type BackupRunConfig struct {
 	// providers (Contabo, MinIO, Wasabi) whose endpoints have no
 	// wildcard DNS for per-bucket hostnames.
 	ForcePathStyle bool
+
+	// EncryptionPublicKey is an age X25519 recipient ("age1…"). When set,
+	// the compressed dump is encrypted on the server before it is uploaded
+	// and the object key gains a ".age" suffix. Only the public half is
+	// ever present here, so the platform cannot decrypt what it uploads.
+	// Empty keeps the unencrypted behaviour.
+	EncryptionPublicKey string
 }
 
 // RunBackupScript renders the bash that dumps the database inside the
@@ -64,6 +71,17 @@ func RunBackupScript(cfg BackupRunConfig) string {
 	fmt.Fprintf(&b, "TMP_DIR=/var/lib/launch/backups/${RUN_ID}\n")
 	fmt.Fprintf(&b, "TMP_FILE=${TMP_DIR}/dump.%s.gz\n\n", dumpExt)
 
+	// Without an encryption key the script is exactly what it was before
+	// encryption existed. uploadFile names the shell variable holding the
+	// file that gets measured and uploaded.
+	encrypt := cfg.EncryptionPublicKey != ""
+	uploadFile := "${TMP_FILE}"
+	sizeNote := "gzip-compressed"
+	if encrypt {
+		uploadFile = "${ENCRYPTED_FILE}"
+		sizeNote = "gzip-compressed, age-encrypted"
+	}
+
 	// launch-agent sanity check up-front. Avoids dumping a multi-GB file
 	// just to discover the upload tool isn't installed. The agent is
 	// installed by the platform during provisioning, so this should
@@ -72,7 +90,18 @@ func RunBackupScript(cfg BackupRunConfig) string {
   echo "launch-agent not installed on this server — backups require the Launch agent" >&2
   exit 1
 fi
-
+`)
+	// Same reasoning for age: fail before the dump, not after it. The
+	// script does not install it, because a backup run should not change
+	// what is installed on the host.
+	if encrypt {
+		b.WriteString(`if ! command -v age >/dev/null 2>&1; then
+  echo "age is not installed on this server — install it (for example: apt-get install -y age) or remove the encryption key from the backup settings" >&2
+  exit 1
+fi
+`)
+	}
+	b.WriteString(`
 mkdir -p "${TMP_DIR}"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 `)
@@ -98,11 +127,26 @@ if ! gzip -t "${TMP_FILE}" 2>/dev/null; then
   echo "dump archive failed gzip integrity check — refusing to upload" >&2
   exit 1
 fi
-
-SIZE=$(wc -c <"${TMP_FILE}" | tr -d ' ')
-echo "::LAUNCH::size_bytes::${SIZE}"
-echo "==> Dump complete — ${SIZE} bytes (gzip-compressed)"
 `)
+	// Encrypt after the gzip integrity check, so a broken dump is caught
+	// while it can still be inspected. The plaintext archive is removed as
+	// soon as the encrypted copy exists; the EXIT trap covers a failure in
+	// between.
+	if encrypt {
+		b.WriteString("\necho \"==> Encrypting the archive with age...\"\n")
+		b.WriteString("ENCRYPTED_FILE=\"${TMP_FILE}" + dockertypes.EncryptedBackupSuffix + "\"\n")
+		fmt.Fprintf(&b, "age --encrypt --recipient %s --output \"${ENCRYPTED_FILE}\" \"${TMP_FILE}\"\n",
+			shellEscapeArg(cfg.EncryptionPublicKey))
+		b.WriteString(`rm -f "${TMP_FILE}"
+if [ ! -s "${ENCRYPTED_FILE}" ]; then
+  echo "encryption produced an empty file — refusing to upload" >&2
+  exit 1
+fi
+`)
+	}
+	fmt.Fprintf(&b, "\nSIZE=$(wc -c <\"%s\" | tr -d ' ')\n", uploadFile)
+	b.WriteString("echo \"::LAUNCH::size_bytes::${SIZE}\"\n")
+	fmt.Fprintf(&b, "echo \"==> Dump complete — ${SIZE} bytes (%s)\"\n", sizeNote)
 	fmt.Fprintf(&b, "echo \"==> [2/3] Uploading to s3://%s/${OBJECT_KEY}...\"\n", cfg.Bucket)
 	b.WriteString("echo \"::LAUNCH::backup_step::uploading\"\n")
 	// Creds come from env vars to keep them off the commandline (ps
@@ -111,8 +155,8 @@ echo "==> Dump complete — ${SIZE} bytes (gzip-compressed)"
 	// are non-secret and travel as flags.
 	fmt.Fprintf(&b, "export AWS_ACCESS_KEY_ID=%s\n", shellEscapeArg(cfg.AccessKey))
 	fmt.Fprintf(&b, "export AWS_SECRET_ACCESS_KEY=%s\n", shellEscapeArg(cfg.SecretKey))
-	fmt.Fprintf(&b, "launch-agent upload --file \"${TMP_FILE}\" --key \"${OBJECT_KEY}\"%s\n",
-		launchAgentS3Flags(cfg.Bucket, cfg.Region, cfg.Endpoint, cfg.ForcePathStyle))
+	fmt.Fprintf(&b, "launch-agent upload --file \"%s\" --key \"${OBJECT_KEY}\"%s\n",
+		uploadFile, launchAgentS3Flags(cfg.Bucket, cfg.Region, cfg.Endpoint, cfg.ForcePathStyle))
 	b.WriteString(`
 echo "==> [3/3] Upload complete"
 echo "::LAUNCH::object_key::${OBJECT_KEY}"
@@ -203,10 +247,11 @@ func backupDumpCommand(cfg BackupRunConfig) (string, string) {
 
 // composeObjectKey builds the S3 object key for a single run. Format:
 //
-//	[<path_prefix>/]<database>/<yyyy-mm-dd>/<runID>.<ext>.gz
+//	[<path_prefix>/]<database>/<yyyy-mm-dd>/<runID>.<ext>.gz[.age]
 //
 // Keeping per-day folders makes browsing the bucket sane after a few
-// months of automated backups.
+// months of automated backups. The ".age" suffix marks an encrypted
+// object; restore refuses those (see dockertypes.IsEncryptedBackupObject).
 func composeObjectKey(cfg BackupRunConfig) string {
 	_, ext := backupDumpCommand(cfg)
 	now := time.Now().UTC().Format("2006-01-02")
@@ -214,7 +259,11 @@ func composeObjectKey(cfg BackupRunConfig) string {
 	if cfg.PathPrefix != "" {
 		parts = append(parts, strings.Trim(cfg.PathPrefix, "/"))
 	}
-	parts = append(parts, cfg.Database, now, cfg.RunID+"."+ext+".gz")
+	name := cfg.RunID + "." + ext + ".gz"
+	if cfg.EncryptionPublicKey != "" {
+		name += dockertypes.EncryptedBackupSuffix
+	}
+	parts = append(parts, cfg.Database, now, name)
 	return strings.Join(parts, "/")
 }
 

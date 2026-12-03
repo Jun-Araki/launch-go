@@ -15,6 +15,7 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/docker/jobs"
 	"github.com/kkz6/launch-go/internal/modules/docker/models"
 	"github.com/kkz6/launch-go/internal/modules/docker/tasks"
+	dockertypes "github.com/kkz6/launch-go/internal/modules/docker/types"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	pkgservice "github.com/kkz6/launch-go/internal/pkg/service"
 	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
@@ -70,6 +71,10 @@ func (s *BackupService) ConfigureBackup(
 	}
 
 	normalisedDBName := normaliseOptionalString(req.DatabaseName)
+	encryptionKey, err := normaliseBackupEncryptionKey(req.EncryptionPublicKey)
+	if err != nil {
+		return dto.BackupResponse{}, err
+	}
 
 	var b *models.DatabaseBackup
 	if existing != nil {
@@ -83,6 +88,12 @@ func (s *BackupService) ConfigureBackup(
 			"cron_schedule":       req.CronSchedule,
 			"enabled":             req.Enabled,
 		}
+		// Unlike the fields above, an omitted key leaves the stored one
+		// alone: a client that predates this field must not switch
+		// encryption off by saving an unrelated change. Sending "" clears it.
+		if req.EncryptionPublicKey != nil {
+			updates["encryption_public_key"] = encryptionKey
+		}
 		if err := s.Repos().Backup().UpdateFields(ctx, existing.ID, updates); err != nil {
 			return dto.BackupResponse{}, err
 		}
@@ -92,15 +103,16 @@ func (s *BackupService) ConfigureBackup(
 		}
 	} else {
 		b = &models.DatabaseBackup{
-			DatabaseID:        databaseID,
-			StorageProviderID: req.StorageProviderID,
-			DatabaseName:      normalisedDBName,
-			Path:              req.Path,
-			Retention:         req.Retention,
-			NotifyOnSuccess:   req.NotifyOnSuccess,
-			NotifyOnFailure:   req.NotifyOnFailure,
-			CronSchedule:      req.CronSchedule,
-			Enabled:           req.Enabled,
+			DatabaseID:          databaseID,
+			StorageProviderID:   req.StorageProviderID,
+			DatabaseName:        normalisedDBName,
+			Path:                req.Path,
+			Retention:           req.Retention,
+			NotifyOnSuccess:     req.NotifyOnSuccess,
+			NotifyOnFailure:     req.NotifyOnFailure,
+			CronSchedule:        req.CronSchedule,
+			Enabled:             req.Enabled,
+			EncryptionPublicKey: encryptionKey,
 		}
 		b.TeamID = teamID
 		if err := s.Repos().Backup().Create(ctx, b); err != nil {
@@ -250,6 +262,15 @@ func (s *BackupService) Restore(
 	}
 	if run.BackupID != b.ID || run.Status != "success" || run.ObjectKey == nil {
 		return fiberutil.BadRequest("Selected run is not a restorable snapshot")
+	}
+	// The platform only ever holds the public key, so it cannot decrypt
+	// the object. Refuse here rather than piping ciphertext into the
+	// database engine.
+	if dockertypes.IsEncryptedBackupObject(*run.ObjectKey) {
+		return fiberutil.BadRequest(
+			"This backup is encrypted. Download it from the storage provider, " +
+				"decrypt it with your age private key and restore it manually",
+		)
 	}
 
 	server, err := s.ServerRepos().Server().FindByIDAndTeam(ctx, serverID, teamID)
@@ -430,6 +451,25 @@ func normaliseOptionalString(s *string) *string {
 		return nil
 	}
 	return &trimmed
+}
+
+// normaliseBackupEncryptionKey validates the optional age recipient on a
+// backup request. nil or blank means "no encryption" and is stored as NULL.
+func normaliseBackupEncryptionKey(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	key, err := dockertypes.NormalizeBackupEncryptionKey(*raw)
+	if err != nil {
+		return nil, fiberutil.BadRequest(
+			"Encryption key must be an age public key (it starts with \"age1\"). " +
+				"Check for a typo, and do not paste the secret key",
+		)
+	}
+	if key == "" {
+		return nil, nil
+	}
+	return &key, nil
 }
 
 func dispatchTaskAsRoot(

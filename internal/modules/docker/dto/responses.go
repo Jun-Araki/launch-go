@@ -573,25 +573,6 @@ type DatabaseResponse struct {
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
 }
 
-// databaseEngineDataPath mirrors services.engineCatalogue's DataPath
-// values. Inlined here (instead of importing the services package) so
-// dto stays a leaf of the package graph — services already imports
-// dto, so the reverse would be a cycle.
-func databaseEngineDataPath(engine string) string {
-	switch engine {
-	case "postgres":
-		return "/var/lib/postgresql/data"
-	case "mysql", "mariadb":
-		return "/var/lib/mysql"
-	case "redis":
-		return "/data"
-	case "mongo":
-		return "/data/db"
-	default:
-		return ""
-	}
-}
-
 // ToDatabaseResponse renders a Database model. The caller passes
 // reveal=true only on the explicit-reveal show endpoint; list +
 // default get omit the password entirely.
@@ -613,7 +594,7 @@ func ToDatabaseResponse(d *models.Database, _ bool) *DatabaseResponse {
 		// Lowercasing the ULID matches docker's volume-name rules and
 		// what the run script writes.
 		VolumeName: "launch-db-" + strings.ToLower(d.ID) + "-data",
-		DataPath:   databaseEngineDataPath(engine),
+		DataPath:   dockertypes.DatabaseDataPath(d.Engine, d.EngineVersion),
 		CreatedAt:  d.CreatedAt,
 		UpdatedAt:  d.UpdatedAt,
 	}

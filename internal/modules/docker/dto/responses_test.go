@@ -54,6 +54,25 @@ func TestToApplicationResponse_IncludesInternalPort(t *testing.T) {
 	}
 }
 
+// The Advanced subtab shows where the volume is mounted. It must match
+// what the run job mounts, which for PostgreSQL depends on the version.
+func TestToDatabaseResponse_DataPathFollowsEngineVersion(t *testing.T) {
+	cases := map[string]string{
+		"16": "/var/lib/postgresql/data",
+		"18": "/var/lib/postgresql",
+	}
+	for version, want := range cases {
+		d := &models.Database{
+			Name:          "orders",
+			Engine:        dockertypes.DatabaseEnginePostgres,
+			EngineVersion: version,
+		}
+		if got := ToDatabaseResponse(d, false).DataPath; got != want {
+			t.Errorf("postgres %s data_path = %q, want %q", version, got, want)
+		}
+	}
+}
+
 // A GitHub Actions app whose build secrets changed since the last
 // workflow sync must report out-of-sync so the UI shows the
 // "re-sync workflow" banner with a pending count. The counter comes

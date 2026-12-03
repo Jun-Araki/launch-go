@@ -2,6 +2,11 @@
 // Mirrors the per-module convention used by server, site, etc.
 package types
 
+import (
+	"strconv"
+	"strings"
+)
+
 // ApplicationStatus is the lifecycle status of a docker application.
 type ApplicationStatus string
 
@@ -59,6 +64,48 @@ const (
 )
 
 func (e DatabaseEngine) String() string { return string(e) }
+
+// postgresVersionedLayoutMajor is the first PostgreSQL major whose
+// official image keeps its data under /var/lib/postgresql/<major>/docker
+// and declares the volume at /var/lib/postgresql. Mounting the old
+// /var/lib/postgresql/data path on these images makes the entrypoint
+// refuse to start.
+const postgresVersionedLayoutMajor = 18
+
+// DatabaseDataPath returns the in-container directory where the engine
+// keeps its on-disk state for the given engine version. The run-database
+// script bind-mounts the named volume here, so this is the single source
+// of truth for the run job and the API response. Unknown engines return
+// an empty string, which the run script treats as "no volume".
+func DatabaseDataPath(engine DatabaseEngine, version string) string {
+	switch engine {
+	case DatabaseEnginePostgres:
+		if databaseMajorVersion(version) >= postgresVersionedLayoutMajor {
+			return "/var/lib/postgresql"
+		}
+		return "/var/lib/postgresql/data"
+	case DatabaseEngineMySQL, DatabaseEngineMariaDB:
+		return "/var/lib/mysql"
+	case DatabaseEngineRedis:
+		return "/data"
+	case DatabaseEngineMongo:
+		return "/data/db"
+	default:
+		return ""
+	}
+}
+
+// databaseMajorVersion parses the leading integer of a version string
+// ("18" → 18, "8.2" → 8). An unparseable version returns 0 so callers
+// fall back to the pre-existing layout.
+func databaseMajorVersion(version string) int {
+	major, _, _ := strings.Cut(strings.TrimSpace(version), ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return 0
+	}
+	return n
+}
 
 // DeploymentStatus is the lifecycle status of a single deploy attempt.
 type DeploymentStatus string

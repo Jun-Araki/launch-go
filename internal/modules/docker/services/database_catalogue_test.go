@@ -79,6 +79,37 @@ func TestEngineCatalogue_RedisEnvIsEmpty(t *testing.T) {
 	}
 }
 
+// The create form preselects the first supported version and the
+// service falls back to DefaultVersion when none is sent. Both must
+// name the same version, or the UI and the API disagree on the default.
+func TestEngineCatalogue_DefaultVersionIsFirstSupported(t *testing.T) {
+	for engine, spec := range engineCatalogue {
+		if len(spec.SupportedVersions) == 0 {
+			t.Errorf("%s has zero supported versions", engine)
+			continue
+		}
+		if spec.SupportedVersions[0] != spec.DefaultVersion {
+			t.Errorf("%s first supported version = %q, want default %q",
+				engine, spec.SupportedVersions[0], spec.DefaultVersion)
+		}
+	}
+}
+
+// PostgreSQL 18 and Redis 8.2 are selectable so dumps taken from those
+// versions can be restored into a managed database.
+func TestEngineCatalogue_NewerVersionsSelectable(t *testing.T) {
+	cases := map[dockertypes.DatabaseEngine]string{
+		dockertypes.DatabaseEnginePostgres: "18",
+		dockertypes.DatabaseEngineRedis:    "8.2",
+	}
+	for engine, version := range cases {
+		spec, _ := engineSpecFor(engine)
+		if !contains(spec.SupportedVersions, version) {
+			t.Errorf("%s supported versions %v missing %q", engine, spec.SupportedVersions, version)
+		}
+	}
+}
+
 // SupportedDatabaseEngines feeds the create-form catalogue. Each
 // entry must have at least one supported version — an empty list
 // would make the UI render an unselectable engine.

@@ -350,6 +350,14 @@ type SetDatabaseExposeRequest struct {
 	Port    *int `json:"port,omitempty" validate:"omitempty,min=1,max=65535"`
 }
 
+// SetRedisAppendOnlyRequest is the body for POST /:id/redis-appendonly —
+// switches AOF persistence on or off for a managed Redis. The change
+// recreates the container; see tasks.RedisRunOptions for how the data is
+// carried across.
+type SetRedisAppendOnlyRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
 // ConfigureBackupRequest enables (or updates) scheduled backups for a
 // managed database. The destination is a saved storage_providers row
 // (configured once under Settings → Connections); we never accept raw

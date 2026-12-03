@@ -500,6 +500,75 @@ func (s *DatabaseService) SetExposeExternal(
 	return *dto.ToDatabaseResponse(reloaded, false), nil
 }
 
+// SetRedisAppendOnly switches AOF persistence on or off for a managed
+// Redis. The setting lives in build_config and the change is applied by
+// recreating the container through RunDatabaseJob.
+//
+// The database has to be running. Redis started with AOF on ignores
+// dump.rdb, so the only safe way in is to switch AOF on inside the live
+// instance and let it write the AOF from memory; the way out needs the
+// live instance too, to take a current snapshot. The run script does
+// both (tasks.RedisRunOptions).
+func (s *DatabaseService) SetRedisAppendOnly(
+	ctx context.Context, id, projectID, serverID, teamID, userID string,
+	req *dto.SetRedisAppendOnlyRequest,
+) (dto.DatabaseResponse, error) {
+	_ = userID
+	if _, err := s.requireProjectForDB(ctx, projectID, serverID, teamID); err != nil {
+		return dto.DatabaseResponse{}, err
+	}
+	db, err := s.Repos().Database().FindByIDAndTeamServer(ctx, id, teamID, serverID)
+	if err != nil {
+		return dto.DatabaseResponse{}, err
+	}
+	if db.ProjectID != projectID {
+		return dto.DatabaseResponse{}, fiberutil.NotFound()
+	}
+	if db.Engine != dockertypes.DatabaseEngineRedis {
+		return dto.DatabaseResponse{}, fiberutil.BadRequest(
+			"AOF persistence is only available for Redis databases",
+		)
+	}
+	if db.Status != dockertypes.ApplicationStatusRunning {
+		return dto.DatabaseResponse{}, fiberutil.BadRequest(
+			"Start the database before changing AOF persistence",
+		)
+	}
+
+	// Start from the existing map so the Advanced knobs are kept.
+	build := map[string]any{}
+	for k, v := range db.BuildConfig {
+		build[k] = v
+	}
+	build[dockertypes.BuildConfigRedisAppendOnly] = req.Enabled
+	if err := s.Repos().Database().UpdateFields(ctx, db.ID, map[string]any{
+		"build_config": dbtype.JSONMap(build),
+	}); err != nil {
+		return dto.DatabaseResponse{}, err
+	}
+
+	task, err := jobs.NewRunDatabaseTask(db.ID, serverID, teamID)
+	if err != nil {
+		return dto.DatabaseResponse{}, err
+	}
+	if err := s.EnqueueTask(task); err != nil {
+		return dto.DatabaseResponse{}, err
+	}
+
+	s.BroadcastToTeam(teamID, "docker.database.redis_appendonly.updated", map[string]any{
+		"id":        db.ID,
+		"server_id": db.ServerID,
+		"team_id":   db.TeamID,
+		"enabled":   req.Enabled,
+	})
+
+	reloaded, err := s.Repos().Database().FindByIDAndTeamServer(ctx, db.ID, teamID, serverID)
+	if err != nil {
+		return *dto.ToDatabaseResponse(db, false), nil
+	}
+	return *dto.ToDatabaseResponse(reloaded, false), nil
+}
+
 // RebuildDatabase is the Danger Zone "wipe + recreate" action. Same
 // container, same image, same credentials — fresh data volume. We
 // dispatch a RunDatabaseJob with WipeVolume=true; the worker stops the

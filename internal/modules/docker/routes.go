@@ -1687,6 +1687,37 @@ func (m *Module) RegisterRoutes(router gofiber.Router, authMiddleware gofiber.Ha
 		return fiberutil.OK(c, "Expose setting updated", out)
 	})
 
+	// Switch Redis AOF persistence on or off. Like expose, it recreates
+	// the container through RunDatabaseJob; the script moves the running
+	// Redis to the new persistence mode first so no data is lost.
+	databases.Post(
+		"/:id/redis-appendonly",
+		middleware.Can("docker.database.advanced.update"),
+		func(c *gofiber.Ctx) error {
+			teamID, userID, err := fiberutil.MustGetTeamAndUserID(c)
+			if err != nil {
+				return err
+			}
+			req, err := fiberutil.MustParseAndValidate[dto.SetRedisAppendOnlyRequest](c)
+			if err != nil {
+				return err
+			}
+			out, err := databaseSvc.SetRedisAppendOnly(
+				c.Context(),
+				c.Params("id"),
+				c.Params("projectId"),
+				c.Params("serverId"),
+				teamID,
+				userID,
+				req,
+			)
+			if err != nil {
+				return err
+			}
+			return fiberutil.OK(c, "Redis persistence updated", out)
+		},
+	)
+
 	// Rebuild Database — Danger Zone action. Stops the container, wipes
 	// the named data volume, then starts it again so the engine
 	// reinitialises from scratch with the same image + credentials. No

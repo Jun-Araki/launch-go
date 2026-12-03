@@ -275,6 +275,16 @@ func (j *RunDatabaseJob) buildRunConfig(ctx context.Context) (tasks.DatabaseRunC
 	// args here so the script renders correctly.
 	if j.db.Engine == dockertypes.DatabaseEngineRedis {
 		cfg.ExtraArgs = []string{"redis-server", "--requirepass", creds.Password}
+		// AOF is opt-in. A database whose setting was never chosen keeps
+		// the script it always had; once it has been chosen the script
+		// also moves the running Redis to the wanted state before the
+		// recreate (see tasks.RedisRunOptions).
+		if appendOnly, set := dockertypes.RedisAppendOnlySetting(j.db.BuildConfig); set {
+			cfg.Redis = &tasks.RedisRunOptions{Password: creds.Password, AppendOnly: appendOnly}
+			if appendOnly {
+				cfg.ExtraArgs = append(cfg.ExtraArgs, "--appendonly", "yes")
+			}
+		}
 	}
 
 	return cfg, nil

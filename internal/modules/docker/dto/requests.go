@@ -386,9 +386,11 @@ type ConfigureBackupRequest struct {
 // source database" (today's behaviour, preserved for backwards-compat
 // with the existing single-button restore call).
 //
-// Same-server + same-engine constraints are enforced server-side:
-// you can restore a Postgres backup of `prod` to a Postgres `staging`
-// row, but you can't cross engines or jump to another server.
+// Same-server, same-engine and same-or-newer-version constraints are
+// enforced server-side before the target is touched: you can restore a
+// Postgres 16 backup of `prod` to a Postgres 16 or 18 `staging` row, but
+// you can't cross engines, restore into an older version, or jump to
+// another server.
 type RestoreBackupRequest struct {
 	RunID            string  `json:"run_id" validate:"required"`
 	TargetDatabaseID *string `json:"target_database_id,omitempty" validate:"omitempty,len=26"`

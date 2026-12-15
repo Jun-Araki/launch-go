@@ -89,11 +89,7 @@ func (p *BaseCloudProvider) Regions() []config.RegionOption {
 
 // NewClient creates a new HTTP client with the given token for API requests.
 func (p *BaseCloudProvider) NewClient(token string) *httpclient.Client {
-	return httpclient.NewClient(
-		p.baseURL,
-		httpclient.WithAuth(token),
-		httpclient.WithRetry(httpclient.DefaultRetryOptions()),
-	)
+	return p.provisionClient(token, httpclient.WithRetry(httpclient.DefaultRetryOptions()))
 }
 
 // GetImageFromConfig returns the image ID for an operating system from the provider config.

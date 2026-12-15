@@ -2,9 +2,7 @@ package repository
 
 import (
 	"context"
-	"errors"
 
-	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"gorm.io/gorm"
 )
 
@@ -58,54 +56,32 @@ func (q *Query[T]) FindByIDAndServer(id, serverID string) *Query[T] {
 
 // First executes the query and returns the first result
 func (q *Query[T]) First() (*T, error) {
-	var entity T
-	err := q.db.First(&entity).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, err
-	}
-	return &entity, nil
+	return FindOne[T](q.ctx, q.db)
 }
 
 // FirstOrFail executes the query and returns a 404 error if not found
 func (q *Query[T]) FirstOrFail() (*T, error) {
-	entity, err := q.First()
-	if err != nil {
-		if fiberutil.IsNotFound(err) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, fiberutil.Internal()
-	}
-	return entity, nil
+	return FindOneOrFail[T](q.ctx, q.db)
 }
 
 // All returns all matching records
 func (q *Query[T]) All() ([]T, error) {
-	var entities []T
-	err := q.db.Find(&entities).Error
-	return entities, err
+	return FindAll[T](q.ctx, q.db)
 }
 
 // Count returns the count of matching records
 func (q *Query[T]) Count() (int64, error) {
-	var count int64
-	var entity T
-	err := q.db.Model(&entity).Count(&count).Error
-	return count, err
+	return Count[T](q.ctx, q.db)
 }
 
 // Exists checks if any matching record exists
 func (q *Query[T]) Exists() (bool, error) {
-	count, err := q.Count()
-	return count > 0, err
+	return Exists[T](q.ctx, q.db)
 }
 
 // Delete deletes matching records
 func (q *Query[T]) Delete() error {
-	var entity T
-	return q.db.Delete(&entity).Error
+	return DeleteAll[T](q.ctx, q.db)
 }
 
 // OrderBy adds an ORDER BY clause
@@ -224,37 +200,26 @@ func (q *Query[T]) WhereLike(column string, pattern string) *Query[T] {
 	return q
 }
 
-// Paginate returns paginated results with total count
+// Paginate returns a page and total count without modifying the query.
+// It uses the same page defaults and size cap as the package pagination helpers.
 func (q *Query[T]) Paginate(page, perPage int) ([]T, int64, error) {
-	// Get total count first (before limit/offset)
-	total, err := q.Count()
+	query := q.db.Session(&gorm.Session{}).Model(new(T))
+	result, err := Paginate[T](query, page, perPage)
 	if err != nil {
 		return nil, 0, err
 	}
-
-	// Apply pagination
-	offset := (page - 1) * perPage
-	q.db = q.db.Offset(offset).Limit(perPage)
-
-	// Get results
-	results, err := q.All()
-	if err != nil {
-		return nil, 0, err
-	}
-
-	return results, total, nil
+	return result.Data, result.Total, nil
 }
 
 // Pluck retrieves a single column from all matching records
 func (q *Query[T]) Pluck(column string, dest interface{}) error {
 	var model T
-	return q.db.Model(&model).Pluck(column, dest).Error
+	return q.db.WithContext(q.ctx).Model(&model).Pluck(column, dest).Error
 }
 
 // Update updates matching records with the given values
 func (q *Query[T]) Update(values map[string]interface{}) error {
-	var model T
-	return q.db.Model(&model).Updates(values).Error
+	return UpdateAll[T](q.ctx, q.db, values)
 }
 
 // Debug enables debug mode for this query

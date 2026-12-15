@@ -153,54 +153,12 @@ func Do(ctx context.Context, cfg Config, fn func() error) error {
 
 // DoWithAttempts is like Do but also returns the number of attempts made.
 func DoWithAttempts(ctx context.Context, cfg Config, fn func() error) (int, error) {
-	cfg = applyDefaults(cfg)
-	delay := cfg.Initial
-	var lastErr error
-
-	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return attempt - 1, err
-		}
-		lastErr = fn()
-		if lastErr == nil {
-			return attempt, nil
-		}
-
-		// Check if error is retryable
-		if cfg.RetryIf != nil && !cfg.RetryIf(lastErr) {
-			return attempt, lastErr
-		}
-
-		// Don't delay after the last attempt
-		if attempt == cfg.MaxAttempts {
-			break
-		}
-
-		// Apply jitter to the delay
-		actualDelay := applyJitter(delay, cfg.Jitter)
-
-		// Call OnRetry callback if provided
-		if cfg.OnRetry != nil {
-			cfg.OnRetry(attempt, lastErr, actualDelay)
-		}
-
-		// Wait before retrying
-		select {
-		case <-ctx.Done():
-			return attempt, ctx.Err()
-		case <-time.After(actualDelay):
-		}
-
-		// Calculate next delay
-		if cfg.Multiplier > 1.0 {
-			delay = time.Duration(float64(delay) * cfg.Multiplier)
-			if cfg.Max > 0 && delay > cfg.Max {
-				delay = cfg.Max
-			}
-		}
-	}
-
-	return cfg.MaxAttempts, lastErr
+	attempts := 0
+	err := Do(ctx, cfg, func() error {
+		attempts++
+		return fn()
+	})
+	return attempts, err
 }
 
 // Until retries until the function returns true or the context is cancelled.

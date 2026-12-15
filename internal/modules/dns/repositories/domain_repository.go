@@ -35,6 +35,16 @@ func (r *DomainRepository) FindByIDAndTeam(ctx context.Context, id, teamID strin
 	)
 }
 
+// FindByIDAndTeamWithRecords loads an authorized domain's ordered records
+// without loading its provider or credentials.
+func (r *DomainRepository) FindByIDAndTeamWithRecords(ctx context.Context, id, teamID string) (*models.Domain, error) {
+	return repository.FindOne[models.Domain](ctx, r.DB,
+		repository.WithID(id),
+		repository.WithTeamID(teamID),
+		repository.PreloadOrdered("Records", "type ASC, name ASC"),
+	)
+}
+
 // FindByProvider finds all domains for a provider.
 func (r *DomainRepository) FindByProvider(ctx context.Context, providerID string) ([]models.Domain, error) {
 	var domains []models.Domain

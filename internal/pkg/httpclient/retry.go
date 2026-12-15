@@ -179,128 +179,64 @@ func (c *Client) doWithRetry(req *http.Request) (*http.Response, error) {
 	}
 	opts := normalizeRetryOptions(*c.retryOpts)
 
-	var lastErr error
-	var lastResp *http.Response
-
-	for attempt := 0; attempt < opts.MaxAttempts; attempt++ {
-		// Clone the request for retry (body needs to be reset)
-		reqClone := req.Clone(req.Context())
-		if req.Body != nil {
-			// GetBody is set by http.NewRequest for certain body types
+	for attempt := 0; ; attempt++ {
+		if err := req.Context().Err(); err != nil {
+			// No transport received the original body when canceled before
+			// the first attempt; preserve http.Client.Do's cleanup contract.
+			if attempt == 0 && req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
+		// Send the original body once; recreate it only for subsequent attempts.
+		// The transport owns and closes each body it receives.
+		current := req
+		if attempt > 0 {
+			current = req.Clone(req.Context())
 			if req.GetBody != nil {
 				body, err := req.GetBody()
 				if err != nil {
 					return nil, err
 				}
-				reqClone.Body = body
+				current.Body = body
 			}
 		}
-
-		resp, err := c.httpClient.Do(reqClone)
-
-		// Success - return immediately
+		resp, err := c.httpClient.Do(current)
 		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return resp, nil
 		}
-
-		// Check if we should retry
-		if !shouldRetry(&opts, resp, err) {
-			if err != nil {
-				return nil, err
-			}
-			return resp, nil
+		// The caller owns the final response, including its still-readable body.
+		if attempt+1 == opts.MaxAttempts || !shouldRetry(&opts, resp, err) ||
+			(req.Body != nil && req.GetBody == nil) {
+			return resp, err
 		}
-
-		// A retry must send the same payload. http.Request can only recreate its
-		// body when GetBody is available; retrying any other body would silently
-		// send an empty or partially consumed request.
-		if req.Body != nil && req.GetBody == nil {
-			if err != nil {
-				return nil, err
-			}
-			return resp, nil
-		}
-
-		// Close the response body if we got one (we'll retry)
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
-
-		lastErr = err
-		lastResp = resp
-
-		// Don't delay after the last attempt
-		if attempt < opts.MaxAttempts-1 {
-			delay := calculateDelay(&opts, attempt)
-
-			if opts.OnRetry != nil {
-				retryErr := err
-				if retryErr == nil && resp != nil {
-					retryErr = &HTTPError{
-						StatusCode: resp.StatusCode,
-						Status:     resp.Status,
-					}
-				}
-				opts.OnRetry(attempt+1, retryErr, delay)
+		delay := calculateDelay(&opts, attempt)
+		if opts.OnRetry != nil {
+			retryErr := err
+			if retryErr == nil && resp != nil {
+				retryErr = &HTTPError{StatusCode: resp.StatusCode, Status: resp.Status}
 			}
-
-			// Wait before retrying
-			timer := time.NewTimer(delay)
-			select {
-			case <-req.Context().Done():
-				timer.Stop()
-				return nil, req.Context().Err()
-			case <-timer.C:
-			}
+			opts.OnRetry(attempt+1, retryErr, delay)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return nil, req.Context().Err()
+		case <-timer.C:
 		}
 	}
-
-	// All retries exhausted
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return lastResp, nil
 }
 
 // Retry executes a function with retry logic.
 func Retry(ctx context.Context, opts RetryOptions, fn func() error) error {
-	opts = normalizeRetryOptions(opts)
-
-	var lastErr error
-
-	for attempt := 0; attempt < opts.MaxAttempts; attempt++ {
-		err := fn()
-		if err == nil {
-			return nil
-		}
-
-		// Check if error is retryable
-		if !IsRetryable(err) {
-			return err
-		}
-
-		lastErr = err
-
-		// Don't delay after the last attempt
-		if attempt < opts.MaxAttempts-1 {
-			delay := calculateDelay(&opts, attempt)
-
-			if opts.OnRetry != nil {
-				opts.OnRetry(attempt+1, err, delay)
-			}
-
-			// Wait before retrying
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-		}
-	}
-
-	return lastErr
+	_, err := RetryWithResult(ctx, opts, func() (struct{}, error) {
+		return struct{}{}, fn()
+	})
+	return err
 }
 
 // RetryWithResult executes a function with retry logic that returns a result.
@@ -311,6 +247,9 @@ func RetryWithResult[T any](ctx context.Context, opts RetryOptions, fn func() (T
 	opts = normalizeRetryOptions(opts)
 
 	for attempt := 0; attempt < opts.MaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		result, lastErr = fn()
 		if lastErr == nil {
 			return result, nil

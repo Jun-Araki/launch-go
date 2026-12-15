@@ -17,9 +17,10 @@ const ModuleName = "server"
 
 // Ensure Module implements all required interfaces
 var (
-	_ app.Module           = (*Module)(nil)
-	_ app.WebhookRegistrar = (*Module)(nil)
-	_ app.JobRegistrar     = (*Module)(nil)
+	_ app.Module                = (*Module)(nil)
+	_ app.WebhookRegistrar      = (*Module)(nil)
+	_ app.JobRegistrar          = (*Module)(nil)
+	_ app.TaskCallbackRegistrar = (*Module)(nil)
 )
 
 // Module represents the server module
@@ -58,6 +59,10 @@ func NewModule(b *app.Builder) *Module {
 		repos:   repos,
 		service: service,
 	}
+}
+
+func (m *Module) RegisterTaskCallbacks() {
+	tasks.RegisterTaskCallbacks()
 }
 
 // RegisterJobs registers background job handlers (implements app.JobRegistrar)

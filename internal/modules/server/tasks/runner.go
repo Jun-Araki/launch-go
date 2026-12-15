@@ -473,6 +473,10 @@ func (r *TaskRunner) RunAsync(ctx context.Context) (*models.Task, error) {
 // RunInBackground executes the task in the background using a long-running SSH connection.
 // Progress is communicated via output markers (e.g., ::LAUNCH::progress::50).
 func (r *TaskRunner) RunInBackground(ctx context.Context) (*models.Task, error) {
+	return r.RunInBackgroundWithClaim(ctx, nil)
+}
+
+func (r *TaskRunner) RunInBackgroundWithClaim(ctx context.Context, claim func(*gorm.DB) error) (*models.Task, error) {
 	r.trackInDB = true
 
 	if r.dispatcher == nil {
@@ -483,11 +487,7 @@ func (r *TaskRunner) RunInBackground(ctx context.Context) (*models.Task, error) 
 		return nil, fmt.Errorf("database required for background tasks")
 	}
 
-	return r.runLongRunning(ctx)
-}
-
-func (r *TaskRunner) runLongRunning(ctx context.Context) (*models.Task, error) {
-	taskModel, err := r.createTaskModel()
+	taskModel, err := r.createTaskModelWith(ctx, claim)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create task model: %w", err)
 	}
@@ -510,16 +510,18 @@ func (r *TaskRunner) runLongRunning(ctx context.Context) (*models.Task, error) {
 	}
 
 	go func() {
-		if err := r.db.Model(taskModel).Update("status", string(servertypes.TaskStatusRunning)).Error; err != nil {
-			if r.logger != nil {
-				r.logger.Error().Err(err).Str("task_id", taskModel.ID).Msg("Failed to mark background task running")
+		if claim == nil {
+			if err := r.db.Model(taskModel).Update("status", string(servertypes.TaskStatusRunning)).Error; err != nil {
+				if r.logger != nil {
+					r.logger.Error().Err(err).Str("task_id", taskModel.ID).Msg("Failed to mark background task running")
+				}
+				r.failTrackedTask(
+					context.WithoutCancel(ctx),
+					taskModel,
+					fmt.Errorf("failed to mark background task running: %w", err),
+				)
+				return
 			}
-			r.failTrackedTask(
-				context.WithoutCancel(ctx),
-				taskModel,
-				fmt.Errorf("failed to mark background task running: %w", err),
-			)
-			return
 		}
 		r.broadcastTaskRunning(taskModel)
 
@@ -820,12 +822,27 @@ func (r *TaskRunner) claimPreparedTask(ctx context.Context) (*models.Task, error
 }
 
 func (r *TaskRunner) createTaskModel() (*models.Task, error) {
+	return r.createTaskModelWith(context.Background(), nil)
+}
+
+func (r *TaskRunner) createTaskModelWith(ctx context.Context, claim func(*gorm.DB) error) (*models.Task, error) {
 	taskModel, err := r.newTaskModel()
 	if err != nil {
 		return nil, err
 	}
 
-	if err := r.db.Create(taskModel).Error; err != nil {
+	if claim == nil {
+		err = r.db.Create(taskModel).Error
+	} else {
+		taskModel.Status = string(servertypes.TaskStatusRunning)
+		err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := claim(tx); err != nil {
+				return err
+			}
+			return tx.Create(taskModel).Error
+		})
+	}
+	if err != nil {
 		return nil, err
 	}
 

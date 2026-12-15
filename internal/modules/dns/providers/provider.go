@@ -23,8 +23,7 @@ type Provider interface {
 	// ValidateCredentials validates the provider credentials
 	ValidateCredentials(ctx context.Context) error
 
-	// AddDomain adds a new domain to the provider
-	AddDomain(ctx context.Context, domainName string) (string, error)
+	EnsureDomain(ctx context.Context, domainName string) (string, error)
 
 	// DeleteDomain deletes a domain from the provider
 	DeleteDomain(ctx context.Context, domainName string) error

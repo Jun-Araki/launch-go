@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/kkz6/launch-go/internal/modules/server/models"
+	"github.com/kkz6/launch-go/internal/modules/server/providers"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"github.com/kkz6/launch-go/internal/pkg/launch/activity"
@@ -56,6 +57,7 @@ func (s *Service) deleteServer(ctx context.Context, id, teamID, userID string, r
 		return fiberutil.Internal("Database not configured")
 	}
 	server := &models.Server{}
+	deletedLocally := removeRecord
 	err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// The parent lock also blocks foreign-key inserts for new workloads
 		// until the resource checks and deletion/status claim are committed.
@@ -94,7 +96,8 @@ func (s *Service) deleteServer(ctx context.Context, id, teamID, userID string, r
 		if err := guardDockerProjectsExist(ctx, tx, id); err != nil {
 			return err
 		}
-		if server.Provider == types.ProviderCustom {
+		deletedLocally = server.Provider == types.ProviderCustom || unclaimedCloudServer(server)
+		if deletedLocally {
 			return tx.Delete(server).Error
 		}
 		if !s.HasQueue() {
@@ -116,10 +119,18 @@ func (s *Service) deleteServer(ctx context.Context, id, teamID, userID string, r
 	} else {
 		activity.RecordEvent(ctx, "deletion_requested", userID, server, "Server deletion requested")
 	}
-	if removeRecord || server.Provider == types.ProviderCustom {
+	if deletedLocally {
 		s.BroadcastToTeam(server.TeamID, "server.deleted", map[string]any{"server_id": server.ID})
 	} else if updated, err := s.repos.Server().FindByIDAndTeam(ctx, id, teamID); err == nil {
 		s.broadcastServerUpdate(updated)
 	}
 	return nil
+}
+
+func unclaimedCloudServer(server *models.Server) bool {
+	if server.Status != types.ServerStatusNew || !server.InitialProvisionPending || server.CloudCreateState != models.CloudCreateReady {
+		return false
+	}
+	id, err := providers.ProvisionInstanceID(server)
+	return err == nil && id == ""
 }

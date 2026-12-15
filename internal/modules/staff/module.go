@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/kkz6/launch-go/internal/middleware"
+	billingmodels "github.com/kkz6/launch-go/internal/modules/billing/models"
 	"github.com/kkz6/launch-go/internal/modules/staff/handlers"
 	"github.com/kkz6/launch-go/internal/modules/staff/repositories"
 	"github.com/kkz6/launch-go/internal/modules/staff/services"
@@ -48,6 +49,13 @@ func NewModule(b *app.Builder) *Module {
 	// since the builder exposes config here.
 	if deps.Config != nil {
 		service.SetJWTSecret(deps.Config.JWT.Secret)
+		// MRR matches subscriptions by Polar product id, which only config
+		// knows. Without this the plan catalogue has empty ids and MRR is 0.
+		service.SetPlans(billingmodels.PlansFromConfig(
+			deps.Config.Billing.Polar.ProductHobby,
+			deps.Config.Billing.Polar.ProductCompact,
+			deps.Config.Billing.Polar.ProductTurbo,
+		))
 	}
 
 	handler := handlers.NewAdminHandler(service)

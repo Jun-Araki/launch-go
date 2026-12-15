@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -321,7 +322,8 @@ func (e *HTTPError) IsServerError() bool {
 
 // IsHTTPError checks if an error is an HTTPError.
 func IsHTTPError(err error) (*HTTPError, bool) {
-	if httpErr, ok := err.(*HTTPError); ok {
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
 		return httpErr, true
 	}
 	return nil, false

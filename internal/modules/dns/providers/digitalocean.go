@@ -62,8 +62,7 @@ func (p *DigitalOceanProvider) ValidateCredentials(ctx context.Context) error {
 	return p.Get(ctx, "/account", &result)
 }
 
-// AddDomain adds a new domain to DigitalOcean
-func (p *DigitalOceanProvider) AddDomain(ctx context.Context, domainName string) (string, error) {
+func (p *DigitalOceanProvider) EnsureDomain(ctx context.Context, domainName string) (string, error) {
 	p.SetDomain(domainName)
 
 	// Check if domain already exists

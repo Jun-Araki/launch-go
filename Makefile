@@ -1,10 +1,12 @@
-.PHONY: build run worker test lint lint-legacy lint-revive lint-static lint-fix lint-install mock migrate migrate-rollback migrate-fresh migrate-status shellcheck help client-install client-dev dev-all setup-hooks
+.PHONY: build run worker test test-race test-shuffle test-coverage lint lint-legacy lint-revive lint-static lint-fix lint-install mock migrate migrate-rollback migrate-fresh migrate-status shellcheck help client-install client-dev dev-all setup-hooks
 
 # Build variables
 BINARY_API=bin/api
 BINARY_CONSOLE=bin/console
 GO_FILES=$(shell find . -name '*.go' -type f -not -path "./vendor/*")
 GOBIN=$(shell go env GOPATH)/bin
+TEST_PACKAGES ?= ./...
+TEST_FLAGS ?=
 
 # Default target
 all: build
@@ -51,11 +53,19 @@ dev-all:
 
 ## test: Run tests
 test:
-	@go test -v ./...
+	@go test $(TEST_FLAGS) $(TEST_PACKAGES)
+
+## test-race: Run tests with race detection
+test-race:
+	@go test -race $(TEST_FLAGS) $(TEST_PACKAGES)
+
+## test-shuffle: Run uncached tests in randomized order
+test-shuffle:
+	@go test -count=1 -shuffle=on $(TEST_FLAGS) $(TEST_PACKAGES)
 
 ## test-coverage: Run tests with coverage
 test-coverage:
-	@go test -v -coverprofile=coverage.out ./...
+	@go test -coverprofile=coverage.out $(TEST_FLAGS) $(TEST_PACKAGES)
 	@go tool cover -html=coverage.out -o coverage.html
 
 ## lint: Run golangci-lint (umbrella over revive, staticcheck, govet, errcheck, gosec, etc.)

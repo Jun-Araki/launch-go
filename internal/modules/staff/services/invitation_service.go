@@ -178,12 +178,12 @@ func (s *Service) AcceptPlatformInviteWithTrial(ctx context.Context, token, pers
 			return errors.New("platform invite is no longer usable")
 		}
 
-		// Scope the trial to the invited plan. We store the monthly product id
-		// (the admin picks the plan, not the cycle); an unknown/blank plan_id
-		// leaves the product empty so the trial is simply plan-less.
 		productID := ""
-		if plan, ok := billingmodels.PlanByID(invitation.PlanID); ok {
-			productID = plan.MonthlyID
+		for _, plan := range s.plans {
+			if plan.ID == invitation.PlanID {
+				productID = plan.MonthlyID
+				break
+			}
 		}
 
 		if err := s.repos.CreateTrialSubscription(ctx, tx, personalTeamID, productID, invitation.TrialEndsAt); err != nil {

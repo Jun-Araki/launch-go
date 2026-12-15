@@ -285,7 +285,7 @@ func TestRestoreBackupScript_Redis_StopCopyStart(t *testing.T) {
 		`docker stop "${CONTAINER}"`,
 		`docker cp "${TMP_UNZIP}" "${CONTAINER}:/data/dump.rdb"`,
 		`docker start "${CONTAINER}"`,
-		`gunzip -c "${TMP_FILE}" > "${TMP_UNZIP}"`,
+		`gunzip -c -- "${TMP_FILE}" > "${TMP_UNZIP}"`,
 	}
 	for _, want := range mustContain {
 		if !strings.Contains(script, want) {
@@ -403,7 +403,7 @@ func TestRestoreBackupScript_Postgres_StopsOnError(t *testing.T) {
 		AccessKey:     "AK",
 		SecretKey:     "SK",
 	})
-	if !strings.Contains(script, "psql -v ON_ERROR_STOP=1 ") {
+	if !strings.Contains(script, "psql -v ON_ERROR_STOP=1 -X --single-transaction ") {
 		t.Errorf("postgres restore must run psql with ON_ERROR_STOP=1\n----\n%s", script)
 	}
 	if !strings.Contains(script, "set -euo pipefail") {
@@ -483,5 +483,37 @@ func TestPruneBackupObjectsScript_KeysAreLoggedViaMarkers(t *testing.T) {
 	}
 	if !strings.Contains(got, "::LAUNCH::prune_step::done") {
 		t.Errorf("prune script must emit done marker, got:\n%s", got)
+	}
+}
+
+func TestRestoreRedisChecksSnapshotBeforeStopping(t *testing.T) {
+	dir := t.TempDir()
+	script := RestoreBackupScript(RestoreBackupConfig{
+		ContainerName: "cache", Engine: dockertypes.DatabaseEngineRedis,
+	})
+	script = strings.ReplaceAll(script, "/var/lib/launch/restore", dir+"/restore")
+	for name, body := range map[string]string{
+		"launch-agent": `while [ "$1" != --dest ]; do shift; done
+printf 'bad snapshot' | gzip > "$2"`,
+		"docker": `echo "$*" >> "$CALLS"
+case "$1" in
+  inspect) echo sha256:fixture ;;
+  run) cat >/dev/null; exit 1 ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nset -eu\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := filepath.Join(dir, "calls")
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CALLS="+calls)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "target was not changed") || strings.Contains(string(out), "restore_step::done") {
+		t.Fatalf("bad snapshot should fail before ingestion: %v %s", err, out)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil || strings.Count(string(log), "\n") != 2 || !strings.Contains(string(log), "redis-check-rdb sha256:fixture /dev/stdin") {
+		t.Fatalf("expected only image inspection and validation: %v %s", err, log)
 	}
 }

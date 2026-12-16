@@ -32,7 +32,8 @@ type ApplicationWorkflowData struct {
 	// BuildContext is the docker build context, relative to the repo root.
 	// Empty means the repo root ("."). DockerfilePath stays relative to the
 	// repo root regardless — build-push-action resolves `file` against the
-	// workspace, not the context. A monorepo app whose Dockerfile does
+	// workspace, not the context. The caller fills in the default (the
+	// Dockerfile inside this context). A monorepo app whose Dockerfile does
 	// `COPY go.mod ./` from its own folder needs this set to that folder.
 	BuildContext string
 	// BuildType is the chosen builder: "dockerfile" | "nixpacks" | "".
@@ -117,10 +118,14 @@ func RenderApplicationWorkflow(data ApplicationWorkflowData) (string, error) {
 	if data.WebhookVariable == "" {
 		data.WebhookVariable = "LAUNCH_WEBHOOK_URL"
 	}
-	// Normalised here as well as at the request layer: the value is written
-	// into YAML and a shell command, so an unexpected row falls back to the
-	// repo root instead of reaching the committed workflow.
-	data.BuildContext = dockertypes.BuildContextOrDefault(data.BuildContext)
+	// Checked here as well as at the request layer: the value is written
+	// into YAML and a shell command, so an unexpected row is refused instead
+	// of reaching the committed workflow.
+	buildContext, err := dockertypes.ResolveBuildContext(data.BuildContext)
+	if err != nil {
+		return "", fmt.Errorf("gha application template: %w", err)
+	}
+	data.BuildContext = buildContext
 	if err := validateApplicationData(data); err != nil {
 		return "", err
 	}

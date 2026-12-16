@@ -86,9 +86,10 @@ type GitSourceInput struct {
 	// `./Dockerfile`. Useful for monorepos.
 	DockerfilePath *string `json:"dockerfile_path,omitempty" validate:"omitempty,max=512"`
 	// BuildContext is the docker build context, relative to the repo root.
-	// Omitted or "." means the repo root. DockerfilePath stays relative to
-	// the repo root. Useful for monorepos whose Dockerfile copies files
-	// relative to its own folder.
+	// Omitted or "." means the repo root. It must not start with "-". An
+	// explicit DockerfilePath stays relative to the repo root; when it is
+	// omitted, the Dockerfile inside this context is used. Useful for
+	// monorepos whose Dockerfile copies files relative to its own folder.
 	BuildContext *string `json:"build_context,omitempty" validate:"omitempty,max=512"`
 	// BuildLocation switches the build pipeline between on-server
 	// `docker build` (default) and GitHub Actions ("github_actions").
@@ -124,7 +125,8 @@ type UpdateApplicationRequest struct {
 	DockerfilePath *string `json:"dockerfile_path,omitempty" validate:"omitempty,max=512"`
 	// BuildContext is the docker build context, relative to the repo root.
 	// An empty string or "." resets it to the repo root. Applies to every
-	// build type.
+	// build type. Without a DockerfilePath, the Dockerfile inside this
+	// context is used.
 	BuildContext *string `json:"build_context,omitempty" validate:"omitempty,max=512"`
 }
 

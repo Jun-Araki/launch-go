@@ -45,7 +45,9 @@ type DeployConfig struct {
 	BuildType      dockertypes.BuildType
 	DockerfilePath string
 	// BuildContext is the docker build context relative to the repo root.
-	// Empty means the repo root. DockerfilePath stays repo-root-relative.
+	// Empty means the repo root. An explicit DockerfilePath stays
+	// repo-root-relative; an empty one defaults to the Dockerfile inside
+	// this context.
 	BuildContext string
 	// Dockerfile source (raw paste).
 	DockerfileContents string
@@ -456,9 +458,24 @@ func validBuildSecretFileName(name string) bool {
 // BuildType determines the actual build command. Nixpacks is the default
 // when no Dockerfile is present at the repo root; the script auto-detects.
 func buildGitStanza(cfg DeployConfig) string {
+	// Without an explicit path the Dockerfile is the one inside the build
+	// context, so a monorepo app is never built from (or switched to) another
+	// app's repo-root Dockerfile.
+	//
+	// A stored context that is not a plain relative path stops the deploy
+	// before the clone. It is never written into the script, and it is not
+	// replaced by the repo root, which could build the wrong contents.
+	buildContext, err := dockertypes.ResolveBuildContext(cfg.BuildContext)
+	if err != nil {
+		return `
+echo "::LAUNCH::deploy_step::building_image"
+echo "The build context in this application's build settings is not valid. Save a valid build context and redeploy." >&2
+exit 1
+`
+	}
 	dockerfilePath := cfg.DockerfilePath
 	if dockerfilePath == "" {
-		dockerfilePath = "Dockerfile"
+		dockerfilePath = dockertypes.DefaultDockerfilePath(buildContext)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `
@@ -482,7 +499,7 @@ BUILD_CONTEXT=%q
 if [ "${BUILD_TYPE}" = "nixpacks" ] && [ -f "${DOCKERFILE_PATH}" ]; then
   BUILD_TYPE="dockerfile"
 fi
-`, cfg.GitBranch, cfg.GitRepo, cfg.BuildType, dockerfilePath, dockertypes.BuildContextOrDefault(cfg.BuildContext))
+`, cfg.GitBranch, cfg.GitRepo, cfg.BuildType, dockerfilePath, buildContext)
 
 	// Build secrets prelude must come BEFORE the build invocation so
 	// BUILD_SECRET_FLAGS is in scope when docker build runs.

@@ -168,8 +168,32 @@ func TestBuildDeployScript_Git_CustomBuildContext(t *testing.T) {
 	mustContain(t, s, `nixpacks build "${BUILD_CONTEXT}" --name "${DOCKER_IMAGE}"`)
 }
 
-// A stored value that is not a plain relative path never reaches the script.
-func TestBuildDeployScript_Git_InvalidBuildContextFallsBack(t *testing.T) {
+// With a build context and no Dockerfile path, the Dockerfile is the one inside
+// the context. The nixpacks-to-dockerfile switch tests the same path, so a
+// repo-root Dockerfile that belongs to another app in the monorepo is neither
+// built nor picked up by the switch.
+func TestBuildDeployScript_Git_BuildContextDefaultsDockerfilePath(t *testing.T) {
+	for _, bt := range []dockertypes.BuildType{dockertypes.BuildTypeDockerfile, dockertypes.BuildTypeNixpacks} {
+		s := buildDeployScript(DeployConfig{
+			DeploymentID:  "01HZ",
+			ProjectSlug:   "acme",
+			AppSlug:       "web",
+			ContainerName: "launch-acme-web",
+			SourceType:    dockertypes.SourceTypeGit,
+			GitRepo:       "https://github.com/acme/mono",
+			GitBranch:     "main",
+			BuildType:     bt,
+			BuildContext:  "apps/web",
+		})
+		mustContain(t, s, `DOCKERFILE_PATH="apps/web/Dockerfile"`)
+		mustContain(t, s, `BUILD_CONTEXT="apps/web"`)
+		mustNotContain(t, s, `DOCKERFILE_PATH="Dockerfile"`)
+	}
+}
+
+// A stored value that is not a plain relative path never reaches the script,
+// and the deploy stops before the clone instead of building from the repo root.
+func TestBuildDeployScript_Git_InvalidBuildContextStopsDeploy(t *testing.T) {
 	s := buildDeployScript(DeployConfig{
 		DeploymentID:  "01HZ",
 		ProjectSlug:   "acme",
@@ -181,8 +205,11 @@ func TestBuildDeployScript_Git_InvalidBuildContextFallsBack(t *testing.T) {
 		BuildType:     dockertypes.BuildTypeDockerfile,
 		BuildContext:  "../../etc",
 	})
-	mustContain(t, s, `BUILD_CONTEXT="."`)
+	mustContain(t, s, "build context in this application's build settings is not valid")
 	mustNotContain(t, s, "../../etc")
+	mustNotContain(t, s, "git clone")
+	mustNotContain(t, s, "docker build")
+	mustNotContain(t, s, "BUILD_CONTEXT=")
 }
 
 func TestBuildDeployScript_Dockerfile_QuotedHeredoc(t *testing.T) {

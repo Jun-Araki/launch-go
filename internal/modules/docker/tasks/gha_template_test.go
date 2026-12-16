@@ -144,11 +144,13 @@ func TestRenderApplicationWorkflow_BuildContext(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(auto, "context: apps/api\n"))
 	assert.Contains(t, auto, `nixpacks build "apps/api" --name "$IMAGE"`)
 
-	// A value that is not a plain relative path never reaches the YAML.
-	bad, err := RenderApplicationWorkflow(base("dockerfile", "apps/api\n          push: false"))
-	require.NoError(t, err)
-	assert.Contains(t, bad, "context: .\n")
-	assert.NotContains(t, bad, "push: false")
+	// A value that is not a plain relative path never reaches the YAML: the
+	// render is refused rather than falling back to the repo root.
+	for _, invalid := range []string{"apps/api\n          push: false", "../other", "--push"} {
+		bad, err := RenderApplicationWorkflow(base("dockerfile", invalid))
+		require.Error(t, err)
+		assert.Empty(t, bad)
+	}
 }
 
 // TestRenderWorkflow_ConcurrencyGroupPerWorkload pins that each workload gets

@@ -20,6 +20,7 @@ func TestNormalizeBuildContext_Valid(t *testing.T) {
 		"pkg/v1.2/app":  "pkg/v1.2/app",
 		"my-app":        "my-app",
 		".config/build": ".config/build",
+		"apps/-legacy":  "apps/-legacy",
 	}
 	for raw, want := range cases {
 		got, err := NormalizeBuildContext(raw)
@@ -53,6 +54,11 @@ func TestNormalizeBuildContext_Invalid(t *testing.T) {
 		"apps/api#",
 		"apps:api",
 		`apps\api`,
+		// A leading "-" would be parsed as an option by docker and nixpacks.
+		"-",
+		"--no-cache",
+		"-apps/api",
+		"./--pull",
 		strings.Repeat("a", 513),
 	}
 	for _, raw := range cases {
@@ -62,18 +68,47 @@ func TestNormalizeBuildContext_Invalid(t *testing.T) {
 	}
 }
 
-func TestBuildContextOrDefault(t *testing.T) {
+func TestResolveBuildContext(t *testing.T) {
 	cases := map[string]string{
 		"":          ".",
 		".":         ".",
 		"apps/api":  "apps/api",
 		"apps/api/": "apps/api",
-		"../escape": ".",
-		"a b":       ".",
 	}
 	for stored, want := range cases {
-		if got := BuildContextOrDefault(stored); got != want {
-			t.Errorf("BuildContextOrDefault(%q) = %q, want %q", stored, got, want)
+		got, err := ResolveBuildContext(stored)
+		if err != nil {
+			t.Errorf("ResolveBuildContext(%q) returned error: %v", stored, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("ResolveBuildContext(%q) = %q, want %q", stored, got, want)
+		}
+	}
+}
+
+// A stored value that is not a plain relative path is refused. Falling back to
+// the repo root would build from the wrong folder without saying so.
+func TestResolveBuildContext_InvalidIsAnError(t *testing.T) {
+	for _, stored := range []string{"../escape", "a b", "--pull", "/etc"} {
+		if got, err := ResolveBuildContext(stored); err == nil {
+			t.Errorf("ResolveBuildContext(%q) = %q, want error", stored, got)
+		}
+	}
+}
+
+// Without an explicit dockerfile_path the Dockerfile is the one inside the
+// build context. No context keeps the repo-root Dockerfile, so existing apps
+// are unaffected.
+func TestDefaultDockerfilePath(t *testing.T) {
+	cases := map[string]string{
+		"":         "Dockerfile",
+		".":        "Dockerfile",
+		"apps/api": "apps/api/Dockerfile",
+	}
+	for buildContext, want := range cases {
+		if got := DefaultDockerfilePath(buildContext); got != want {
+			t.Errorf("DefaultDockerfilePath(%q) = %q, want %q", buildContext, got, want)
 		}
 	}
 }

@@ -400,7 +400,7 @@ func resolveBuildConfigChange(
 }
 
 // buildContextErrorMessage is the 400 body for a rejected build context.
-const buildContextErrorMessage = "Build context must be a relative path inside the repository, using only letters, digits, '.', '_', '-' and '/'"
+const buildContextErrorMessage = "Build context must be a relative path inside the repository, using only letters, digits, '.', '_', '-' and '/', and must not start with '-'"
 
 // DeleteApplication soft-deletes the row AND dispatches a docker
 // stop + docker rm task for the container the deploy job would have

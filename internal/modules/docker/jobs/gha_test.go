@@ -535,8 +535,9 @@ func TestResolveAppDockerfilePath(t *testing.T) {
 }
 
 // TestResolveAppBuildContext verifies the GHA bootstrap reads the build
-// context from the application's build_config and falls back to the repo root
-// for anything missing or unusable.
+// context from the application's build_config, uses the repo root when none is
+// set, and refuses a stored value it cannot use instead of building from the
+// repo root.
 func TestResolveAppBuildContext(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -546,16 +547,62 @@ func TestResolveAppBuildContext(t *testing.T) {
 		{"set", dbtype.JSONMap{"build_context": "apps/api"}, "apps/api"},
 		{"normalised", dbtype.JSONMap{"build_context": "  ./apps/api/  "}, "apps/api"},
 		{"empty", dbtype.JSONMap{"build_context": ""}, "."},
+		{"null", dbtype.JSONMap{"build_context": nil}, "."},
 		{"missing key", dbtype.JSONMap{"dockerfile_path": "apps/api/Dockerfile"}, "."},
 		{"nil build_config", nil, "."},
-		{"non-string value", dbtype.JSONMap{"build_context": 123}, "."},
-		{"escapes the repo", dbtype.JSONMap{"build_context": "../other"}, "."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, resolveAppBuildContext(tc.config))
+			got, err := resolveAppBuildContext(tc.config)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
+
+	invalid := []struct {
+		name   string
+		config dbtype.JSONMap
+	}{
+		{"non-string value", dbtype.JSONMap{"build_context": 123}},
+		{"escapes the repo", dbtype.JSONMap{"build_context": "../other"}},
+		{"option-like", dbtype.JSONMap{"build_context": "--push"}},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveAppBuildContext(tc.config)
+			assert.ErrorIs(t, err, dockertypes.ErrInvalidBuildContext)
+			assert.Empty(t, got)
+		})
+	}
+}
+
+// TestAppDockerfileFallback verifies the Dockerfile path the workflow uses when
+// build_config carries none: a path stored in source_config is kept, otherwise
+// it is the Dockerfile inside the build context.
+func TestAppDockerfileFallback(t *testing.T) {
+	cases := []struct {
+		name         string
+		sourceConfig map[string]any
+		buildContext string
+		want         string
+	}{
+		{"no context", nil, ".", "Dockerfile"},
+		{"context", map[string]any{}, "apps/api", "apps/api/Dockerfile"},
+		{"source_config path wins", map[string]any{"dockerfile_path": "docker/Dockerfile"}, "apps/api", "docker/Dockerfile"},
+		{"blank source_config path", map[string]any{"dockerfile_path": "  "}, "apps/api", "apps/api/Dockerfile"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, appDockerfileFallback(tc.sourceConfig, tc.buildContext))
+		})
+	}
+
+	// build_config still overrides the fallback, and stays repo-root-relative.
+	got := resolveAppDockerfilePath(
+		dbtype.JSONMap{"dockerfile_path": "docker/api.Dockerfile"},
+		appDockerfileFallback(nil, "apps/api"),
+	)
+	assert.Equal(t, "docker/api.Dockerfile", got)
 }
 
 // TestPerAppGHANaming locks in the per-app namespacing that lets multiple

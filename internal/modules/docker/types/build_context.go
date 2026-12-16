@@ -15,8 +15,12 @@ const maxBuildContextLength = 512
 // ErrInvalidBuildContext is returned by NormalizeBuildContext for a value
 // that is not a plain relative directory inside the repository.
 var ErrInvalidBuildContext = errors.New(
-	"build context must be a relative path inside the repository, using only letters, digits, '.', '_', '-' and '/'",
+	"build context must be a relative path inside the repository, using only letters, digits, '.', '_', '-' and '/', and must not start with '-'",
 )
+
+// defaultDockerfileName is the Dockerfile the builders look for when an
+// application has no dockerfile_path configured.
+const defaultDockerfileName = "Dockerfile"
 
 // NormalizeBuildContext validates a user-supplied build context and returns
 // its canonical form. The repository root ("", ".", "./") normalises to the
@@ -26,6 +30,9 @@ var ErrInvalidBuildContext = errors.New(
 // The value is interpolated into a committed GitHub Actions workflow and
 // into the on-server build script, so it is restricted to a conservative
 // character set and may not escape the repository ("..", absolute paths).
+// A leading "-" is rejected because the value is passed to `docker build`
+// and `nixpacks build` as a positional argument, where it would be read as
+// an option ("-" alone means "read the context from stdin").
 func NormalizeBuildContext(raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	if len(value) > maxBuildContextLength {
@@ -41,6 +48,9 @@ func NormalizeBuildContext(raw string) (string, error) {
 	if value == "" || value == "." {
 		return "", nil
 	}
+	if strings.HasPrefix(value, "-") {
+		return "", ErrInvalidBuildContext
+	}
 	for _, segment := range strings.Split(value, "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", ErrInvalidBuildContext
@@ -54,15 +64,36 @@ func NormalizeBuildContext(raw string) (string, error) {
 	return value, nil
 }
 
-// BuildContextOrDefault returns the build context to hand to the builder for
-// a stored value. Empty or invalid values fall back to the repository root,
-// so a bad row can never inject into a rendered workflow or script.
-func BuildContextOrDefault(stored string) string {
+// ResolveBuildContext returns the build context to hand to the builder for a
+// stored value. An unset value is the repository root. An invalid value is an
+// error rather than a silent fallback: building from the root instead of the
+// configured folder could succeed with the wrong contents, and the value must
+// never reach a rendered workflow or script.
+func ResolveBuildContext(stored string) (string, error) {
 	value, err := NormalizeBuildContext(stored)
-	if err != nil || value == "" {
-		return DefaultBuildContext
+	if err != nil {
+		return "", err
 	}
-	return value
+	if value == "" {
+		return DefaultBuildContext, nil
+	}
+	return value, nil
+}
+
+// DefaultDockerfilePath returns the Dockerfile path, relative to the
+// repository root, used when an application has no dockerfile_path
+// configured. It is the Dockerfile inside the build context, which is what
+// `docker build <context>` picks on its own. Without a build context this is
+// the repository-root Dockerfile, as before.
+//
+// buildContext is a value returned by ResolveBuildContext. An explicit
+// dockerfile_path is not passed through here; it stays relative to the
+// repository root.
+func DefaultDockerfilePath(buildContext string) string {
+	if buildContext == "" || buildContext == DefaultBuildContext {
+		return defaultDockerfileName
+	}
+	return buildContext + "/" + defaultDockerfileName
 }
 
 func isBuildContextRune(r rune) bool {

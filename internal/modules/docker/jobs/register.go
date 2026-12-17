@@ -35,6 +35,7 @@ func Register(
 	pkgjobs.RegisterTyped(mux, TypeRunApplicationSchedule, NewRunApplicationScheduleJob)
 	pkgjobs.RegisterTyped(mux, TypePollDueSchedules, NewPollDueSchedulesJob)
 	pkgjobs.RegisterTyped(mux, TypeDeployCompose, NewDeployComposeJob)
+	pkgjobs.RegisterTyped(mux, TypeReapStrandedDeploys, NewReapStrandedDeploysJob)
 	pkgjobs.RegisterTyped(mux, TypeRemoveCompose, NewRemoveComposeJob)
 	pkgjobs.RegisterTyped(mux, TypeSyncTraefikConfig, NewSyncTraefikConfigJob)
 	pkgjobs.RegisterTyped(mux, TypeSyncComposeTraefikConfig, NewSyncComposeTraefikConfigJob)

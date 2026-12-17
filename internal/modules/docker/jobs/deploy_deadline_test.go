@@ -173,7 +173,7 @@ func TestDeployApplicationRecordsFailureAfterJobDeadline(t *testing.T) {
 		var deployment dockermodels.Deployment
 		require.NoError(t, fixture.db.First(&deployment, "id = ?", fixture.deployment.ID).Error)
 		require.NotNil(t, deployment.Error)
-		require.Contains(t, *deployment.Error, context.DeadlineExceeded.Error())
+		require.Contains(t, *deployment.Error, deployDeadlineMessage)
 		require.Contains(t, *deployment.Error, "npm ci")
 	})
 
@@ -241,7 +241,7 @@ func TestDeployInFlightStopsTrustingBuildingPastTheJobTimeout(t *testing.T) {
 // ago would otherwise look stranded the moment its deploy starts.
 func TestMarkingAWorkloadBuildingRestartsTheStalenessClock(t *testing.T) {
 	longAgo := time.Now().UTC().Add(-72 * time.Hour)
-	building := map[string]any{"status": dockertypes.ApplicationStatusBuilding}
+	building := buildingFields(time.Now())
 
 	t.Run("application", func(t *testing.T) {
 		fixture := newDeployDeadlineFixture(t, "application", "application-01")

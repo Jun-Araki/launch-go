@@ -167,9 +167,7 @@ func (j *DeployComposeJob) Handle(ctx context.Context) error {
 			j.Deps.Logger.Error().Err(err).Str("deployment_id", j.deployment.ID).Msg("failed to persist compose deployment start")
 		}
 	}
-	if err := j.Deps.Repos.Compose().UpdateFields(ctx, j.compose.ID, map[string]any{
-		"status": dockertypes.ApplicationStatusBuilding,
-	}); err != nil {
+	if err := j.Deps.Repos.Compose().UpdateFields(ctx, j.compose.ID, buildingFields(now)); err != nil {
 		j.Deps.Logger.Error().Err(err).Str("compose_id", j.compose.ID).Msg("failed to persist compose build state")
 	}
 	inflightStatus := "building"
@@ -468,13 +466,10 @@ func (j *DeployComposeJob) handleSuccess(ctx context.Context) {
 }
 
 func (j *DeployComposeJob) handleFailure(ctx context.Context, output string, runErr error, exitCode int) {
+	errMsg, output := deployFailureCause(ctx, output, runErr)
 	ctx, cancel := failurePersistContext(ctx)
 	defer cancel()
 	finishedAt := time.Now().UTC()
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
 	if output != "" {
 		tail := output
 		if len(tail) > 4000 {

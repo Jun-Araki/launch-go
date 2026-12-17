@@ -70,6 +70,18 @@ func GetScheduledTasks() []queue.ScheduledTask {
 		),
 
 		// ┌─────────────────────────────────────────────────────────────────┐
+		// │                     Docker Deploys                              │
+		// └─────────────────────────────────────────────────────────────────┘
+
+		// End deploys no job is running any more (worker killed mid-deploy),
+		// so the workload leaves "building" and the UI stops spinning. See
+		// reap_stranded_deploys.go.
+		At("*/5 * * * *", dockerjobs.NewReapStrandedDeploysTask,
+			WithName("docker-reap-stranded-deploys"),
+			LowPriority(),
+		),
+
+		// ┌─────────────────────────────────────────────────────────────────┐
 		// │                     Application Schedules                       │
 		// └─────────────────────────────────────────────────────────────────┘
 

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/kkz6/launch-go/internal/modules/docker/gitaccess"
 	"github.com/kkz6/launch-go/internal/modules/docker/registryaccess"
@@ -57,6 +58,39 @@ func DeployInFlight(status dockertypes.ApplicationStatus, updatedAt *time.Time, 
 		return true
 	}
 	return now.Sub(*updatedAt) < deployStaleAfter
+}
+
+// buildingFields is what a deploy job writes when it starts work on a workload.
+// updated_at is set explicitly, in UTC, because DeployInFlight and the stranded
+// deploy reaper measure from it: the column has no time zone, so a value
+// stamped in the worker's local zone would read back shifted by its offset.
+func buildingFields(now time.Time) map[string]any {
+	return map[string]any{
+		"status":     dockertypes.ApplicationStatusBuilding,
+		"updated_at": now.UTC(),
+	}
+}
+
+// deployDeadlineMessage is what the deployment row shows when the queue job's
+// own deadline stopped the deploy, in place of "context deadline exceeded".
+const deployDeadlineMessage = "Deploy stopped: it was still running when the time limit for a deploy job was reached."
+
+// deployFailureCause returns the lead line for a failed deploy's error text and
+// the task output to append after it. ctx is the job's own context: when its
+// deadline is what stopped the deploy, the task runner reports only the bare
+// context error — as the returned error or as the task's whole output — so
+// that is replaced with a sentence a customer can act on.
+func deployFailureCause(ctx context.Context, output string, runErr error) (string, string) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if strings.TrimSpace(output) == context.DeadlineExceeded.Error() {
+			output = ""
+		}
+		return deployDeadlineMessage, output
+	}
+	if runErr == nil {
+		return "", output
+	}
+	return runErr.Error(), output
 }
 
 // failurePersistContext returns a context for recording a failed deploy. When
@@ -231,9 +265,7 @@ func (j *DeployApplicationJob) Handle(ctx context.Context) error {
 
 	// Flip application status to "building" so the UI shows a spinner
 	// while the SSH task runs. The terminal status is set below.
-	if err := j.Deps.Repos.Application().UpdateFields(ctx, j.app.ID, map[string]any{
-		"status": dockertypes.ApplicationStatusBuilding,
-	}); err != nil {
+	if err := j.Deps.Repos.Application().UpdateFields(ctx, j.app.ID, buildingFields(now)); err != nil {
 		j.Deps.Logger.Error().Err(err).Msg("failed to mark application as building")
 	}
 	deployingPayload := map[string]any{
@@ -617,14 +649,11 @@ func (j *DeployApplicationJob) handleSuccess(ctx context.Context, containerID, i
 }
 
 func (j *DeployApplicationJob) handleFailure(ctx context.Context, output string, runErr error, exitCode int) {
+	errMsg, output := deployFailureCause(ctx, output, runErr)
 	ctx, cancel := failurePersistContext(ctx)
 	defer cancel()
 	finishedAt := time.Now().UTC()
 
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
 	// Append the tail of the script output. Cap the length so a runaway
 	// build log doesn't blow up the deployments row.
 	if output != "" {

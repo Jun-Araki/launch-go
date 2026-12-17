@@ -145,7 +145,7 @@ func (f deployHandleFixture) requireDeploymentFailedByDeadline(t *testing.T) {
 	require.Equal(t, dockertypes.DeploymentStatusFailed, deployment.Status)
 	require.NotNil(t, deployment.FinishedAt)
 	require.NotNil(t, deployment.Error)
-	require.Contains(t, *deployment.Error, context.DeadlineExceeded.Error())
+	require.Contains(t, *deployment.Error, deployDeadlineMessage)
 }
 
 func shortJobDeadline(t *testing.T) context.Context {

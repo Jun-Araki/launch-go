@@ -109,6 +109,14 @@ func (f staleBuildingFixture) createApplication(t *testing.T, updatedAt *time.Ti
 	require.NoError(t, f.db.Create(app).Error)
 }
 
+// markApplicationDeployedBefore gives the application a past deploy without
+// moving its updated_at, which the tests set on purpose.
+func (f staleBuildingFixture) markApplicationDeployedBefore(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.db.Model(&models.Application{}).Where("id = ?", staleWorkloadID).
+		UpdateColumn("last_deployed_at", buildingSince(24*time.Hour)).Error)
+}
+
 func (f staleBuildingFixture) createCompose(t *testing.T, updatedAt *time.Time, deployedBefore bool) {
 	t.Helper()
 	yaml := "services:\n  web:\n    image: nginx:1.27\n"
@@ -153,6 +161,26 @@ func TestDeployRefusesOnlyWhileADeployJobCanStillBeRunning(t *testing.T) {
 		deployment, err := NewApplicationService(fixture.deps).Deploy(ctx, staleWorkloadID, staleProjectID, staleServerID, staleTeamID, "user-01")
 		require.NoError(t, err)
 		require.Equal(t, dockertypes.DeploymentStatusPending, deployment.Status)
+		require.Equal(t, 1, fixture.queued(t, jobs.TypeDeployApplication))
+	})
+
+	// A restart replaces the same container a deploy is replacing.
+	t.Run("application restart in flight", func(t *testing.T) {
+		fixture := newStaleBuildingFixture(t)
+		fixture.createApplication(t, inFlight)
+		fixture.markApplicationDeployedBefore(t)
+
+		err := NewApplicationService(fixture.deps).Lifecycle(ctx, staleWorkloadID, staleProjectID, staleServerID, staleTeamID, "user-01", "restart")
+		require.ErrorContains(t, err, alreadyDeploying)
+		require.Zero(t, fixture.queued(t, jobs.TypeDeployApplication))
+	})
+
+	t.Run("application restart stranded on building", func(t *testing.T) {
+		fixture := newStaleBuildingFixture(t)
+		fixture.createApplication(t, stranded)
+		fixture.markApplicationDeployedBefore(t)
+
+		require.NoError(t, NewApplicationService(fixture.deps).Lifecycle(ctx, staleWorkloadID, staleProjectID, staleServerID, staleTeamID, "user-01", "restart"))
 		require.Equal(t, 1, fixture.queued(t, jobs.TypeDeployApplication))
 	})
 

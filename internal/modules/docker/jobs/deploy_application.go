@@ -25,6 +25,26 @@ import (
 // application.
 const TypeDeployApplication = "docker:deploy_application"
 
+// deployJobTimeout bounds the whole queue job for an application or compose
+// deploy. Without it asynq applies its 30-minute default, which is also the
+// deploy task's own limit. The job starts its clock before the task does, so
+// the job deadline fired first and cancelled a build the task still allowed.
+// The extra five minutes cover the lookups and SSH round-trips around the task.
+const deployJobTimeout = 35 * time.Minute
+
+// deployFailurePersistTimeout bounds the writes that record a failed deploy.
+// They run on a context detached from the job's, so they still go through
+// after the job's deadline has passed.
+const deployFailurePersistTimeout = 15 * time.Second
+
+// failurePersistContext returns a context for recording a failed deploy. When
+// the job's deadline is what failed the deploy, the job's own context is
+// already cancelled; writing with it would leave the workload on "building",
+// and a workload on "building" refuses every further deploy.
+func failurePersistContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), deployFailurePersistTimeout)
+}
+
 // DeployApplicationPayload travels through asynq — IDs only, never model
 // pointers (per CLAUDE.md "Callback data must only contain IDs").
 //
@@ -470,6 +490,8 @@ func (j *DeployApplicationJob) Failed(ctx context.Context, err error) {
 	if j.Payload.DeploymentID == "" {
 		return
 	}
+	ctx, cancel := failurePersistContext(ctx)
+	defer cancel()
 	finishedAt := time.Now().UTC()
 	errMsg := err.Error()
 	if updateErr := j.Deps.DB.WithContext(ctx).Model(&models.Deployment{}).Where("id = ? AND team_id = ? AND server_id = ? AND target_type = ? AND target_id = ?", j.Payload.DeploymentID, j.Payload.TeamID, j.Payload.ServerID, "application", j.Payload.ApplicationID).Updates(map[string]any{
@@ -573,6 +595,8 @@ func (j *DeployApplicationJob) handleSuccess(ctx context.Context, containerID, i
 }
 
 func (j *DeployApplicationJob) handleFailure(ctx context.Context, output string, runErr error, exitCode int) {
+	ctx, cancel := failurePersistContext(ctx)
+	defer cancel()
 	finishedAt := time.Now().UTC()
 
 	errMsg := ""
@@ -763,6 +787,8 @@ func ghcrBearerExpiredSoon(mintedAtUnix string, now time.Time) (string, bool) {
 // clean, non-retriable failure to the UI rather than letting docker
 // pull eventually error with an opaque 401.
 func (j *DeployApplicationJob) markDeploymentFailed(ctx context.Context, errMsg string) {
+	ctx, cancel := failurePersistContext(ctx)
+	defer cancel()
 	finishedAt := time.Now().UTC()
 	if j.deployment != nil {
 		if err := j.Deps.Repos.Deployment().UpdateFields(ctx, j.deployment.ID, map[string]any{
@@ -833,7 +859,7 @@ func NewDeployApplicationTask(
 		DeploymentID:  deploymentID,
 		ServerID:      serverID,
 		TeamID:        teamID,
-	}, pkgjobs.Dedup("docker-deploy-app", deploymentID))
+	}, pkgjobs.Dedup("docker-deploy-app", deploymentID), asynq.Timeout(deployJobTimeout))
 }
 
 // NewRecreateApplicationTask enqueues a "reload": recreate the
@@ -853,7 +879,7 @@ func NewRecreateApplicationTask(
 		ServerID:      serverID,
 		TeamID:        teamID,
 		Recreate:      true,
-	}, pkgjobs.Dedup("docker-recreate-app", applicationID))
+	}, pkgjobs.Dedup("docker-recreate-app", applicationID), asynq.Timeout(deployJobTimeout))
 }
 
 // NewDeployApplicationTaskFromGHA mirrors NewDeployApplicationTask but
@@ -876,7 +902,7 @@ func NewProtectedApplicationDeployTask(payload DeployApplicationPayload) (*asynq
 	if payload.RegistryCredentialReference == "" || payload.GitAccess == nil || payload.OverrideRegistryPassword != "" {
 		return nil, fmt.Errorf("protected registry reference and repository authorization required")
 	}
-	return pkgjobs.TaskWithID(TypeDeployApplication, payload, pkgjobs.Dedup("docker-deploy-app", payload.DeploymentID))
+	return pkgjobs.TaskWithID(TypeDeployApplication, payload, pkgjobs.Dedup("docker-deploy-app", payload.DeploymentID), asynq.Timeout(deployJobTimeout))
 }
 
 // MarshalJSON prevents callers from accidentally putting a raw registry token

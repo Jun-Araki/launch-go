@@ -152,6 +152,24 @@ func (r *BackupRunRepository) MarkFailedForBackup(
 	return r.MarkTerminalForBackup(ctx, id, backupID, teamID, fields)
 }
 
+// HasActiveSince reports whether the backup has a run that is still queued or
+// running and that started after since. The scheduler uses it to avoid
+// stacking a second dump on one that has not finished. The lower bound keeps a
+// run that was left on "running" by a lost worker from blocking the schedule
+// for good.
+func (r *BackupRunRepository) HasActiveSince(
+	ctx context.Context, backupID string, since time.Time,
+) (bool, error) {
+	var count int64
+	err := r.DB.WithContext(ctx).
+		Model(&models.DatabaseBackupRun{}).
+		Where("backup_id = ?", backupID).
+		Where("status IN ?", []string{"triggered", "running"}).
+		Where("COALESCE(started_at, created_at) > ?", since).
+		Count(&count).Error
+	return count > 0, err
+}
+
 func (r *BackupRunRepository) ListForBackup(
 	ctx context.Context, backupID string,
 ) ([]models.DatabaseBackupRun, error) {

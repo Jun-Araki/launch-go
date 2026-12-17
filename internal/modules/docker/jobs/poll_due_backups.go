@@ -87,6 +87,23 @@ func (j *PollDueBackupsJob) Handle(ctx context.Context) error {
 			continue
 		}
 
+		// A dump may run for up to an hour, so a schedule tighter than that
+		// would start a second dump of the same database on top of the
+		// first. Skip this tick while a recent run is still active.
+		active, err := j.Deps.Repos.BackupRun().HasActiveSince(ctx, b.ID, now.Add(-runBackupJobTimeout))
+		if err != nil {
+			j.Deps.Logger.Warn().Err(err).
+				Str("backup_id", b.ID).
+				Msg("scheduled backup: failed to check for a run in progress; skipping")
+			continue
+		}
+		if active {
+			j.Deps.Logger.Warn().
+				Str("backup_id", b.ID).
+				Msg("scheduled backup skipped: the previous run is still in progress")
+			continue
+		}
+
 		// Look up the database to resolve project_id for the run task.
 		// Cheap (small table, indexed) and saves us putting project_id
 		// on docker_database_backups.

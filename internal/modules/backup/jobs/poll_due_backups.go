@@ -72,6 +72,23 @@ func (j *PollDueBackupsJob) dispatchScheduledBackup(
 	backup *models.Backup,
 	minute time.Time,
 ) {
+	// A backup may run for up to an hour, so a schedule tighter than that
+	// would start a second backup of the same server on top of the first.
+	// Skip this tick while a recent run is still active.
+	active, err := j.Deps.Repos.BackupJob().HasActiveBackupJobSince(
+		ctx, backup.ID, minute.Add(-runBackupJobTimeout),
+	)
+	if err != nil {
+		j.Deps.Logger.Warn().Err(err).Str("backup_id", backup.ID).
+			Msg("scheduled backup: failed to check for a run in progress; skipping")
+		return
+	}
+	if active {
+		j.Deps.Logger.Warn().Str("backup_id", backup.ID).
+			Msg("scheduled backup skipped: the previous run is still in progress")
+		return
+	}
+
 	run := &models.BackupJob{
 		Status:            backuptypes.BackupJobStatusPending,
 		BackupID:          backup.ID,

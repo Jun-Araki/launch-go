@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -156,6 +157,27 @@ func (r *BackupJobRepository) MarkBackupJobFailedForRun(
 		}).
 		Updates(updates)
 	return result.RowsAffected == 1, result.Error
+}
+
+// HasActiveBackupJobSince reports whether the backup has a job that is still
+// pending or running and that was created after since. The scheduler uses it
+// to avoid stacking a second backup on one that has not finished. The lower
+// bound keeps a job that was left on "running" by a lost worker from blocking
+// the schedule for good.
+func (r *BackupJobRepository) HasActiveBackupJobSince(
+	ctx context.Context, backupID string, since time.Time,
+) (bool, error) {
+	var count int64
+	err := r.DB.WithContext(ctx).
+		Model(&models.BackupJob{}).
+		Where("backup_id = ?", backupID).
+		Where("status IN ?", []backuptypes.BackupJobStatus{
+			backuptypes.BackupJobStatusPending,
+			backuptypes.BackupJobStatusRunning,
+		}).
+		Where("created_at > ?", since).
+		Count(&count).Error
+	return count > 0, err
 }
 
 // FindBackupJobsByBackupID finds all jobs for a backup

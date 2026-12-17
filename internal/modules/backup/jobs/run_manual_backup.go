@@ -24,6 +24,11 @@ const TypeRunManualBackup = "backup:run_manual"
 // round-trips around the task.
 const runBackupJobTimeout = 65 * time.Minute
 
+// failurePersistTimeout bounds the write that records a failed run. It runs on
+// a context detached from the job's, so it still goes through after the job's
+// deadline has passed.
+const failurePersistTimeout = 15 * time.Second
+
 // RunManualBackupJob executes a queued server backup.
 type RunManualBackupJob struct {
 	Deps    *JobDeps
@@ -357,6 +362,10 @@ func (j *RunManualBackupJob) recordFailure(ctx context.Context, message string, 
 	if jobID == "" || backupID == "" || teamID == "" {
 		return nil
 	}
+	// The job's context is already cancelled when its deadline is what failed
+	// the run. Writing with it would leave the run on "running" forever.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failurePersistTimeout)
+	defer cancel()
 	updated, updateErr := j.Deps.Repos.BackupJob().MarkBackupJobFailedForRun(
 		ctx,
 		jobID,

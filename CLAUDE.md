@@ -434,6 +434,11 @@ authoritative — adding a new event means adding it here AND to
 - `docker.compose.domain.added`, `.updated`, `.removed`
 - `docker.database.created`, `.updated`, `.deleted`, `.starting`,
   `.running`, `.stopped`, `.failed`
+- `docker.database.redis_appendonly.updated` — fired by the API path
+  when the AOF toggle is accepted. The recreate that applies it reports
+  through `.starting`, `.running` and `.failed`. A `.failed` whose
+  `status` is `running` means the run stopped before it changed the
+  container, and the setting was put back.
 
 ## Task Enums Reference
 

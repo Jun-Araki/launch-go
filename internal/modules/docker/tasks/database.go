@@ -47,44 +47,119 @@ type RedisRunOptions struct {
 	// AppendOnly is the wanted state. The caller is responsible for
 	// adding `--appendonly yes` to ExtraArgs when it is true.
 	AppendOnly bool
+	// AOFWaitSeconds, SaveWaitSeconds and VerifyWaitSeconds bound the
+	// three waits in the script. Zero means the default.
+	AOFWaitSeconds    int
+	SaveWaitSeconds   int
+	VerifyWaitSeconds int
 }
 
-// redisAOFWaitSeconds bounds how long the script waits for Redis to
-// finish writing the AOF after `CONFIG SET appendonly yes`.
-const redisAOFWaitSeconds = 300
+const (
+	// redisAOFWaitSeconds bounds how long the script waits for Redis to
+	// finish writing the AOF after `CONFIG SET appendonly yes`.
+	redisAOFWaitSeconds = 300
+	// redisSaveWaitSeconds bounds the snapshot taken before AOF is
+	// switched off, retries included.
+	redisSaveWaitSeconds = 120
+	// redisVerifyWaitSeconds bounds how long the script waits for the
+	// new container to answer.
+	redisVerifyWaitSeconds = 120
+	// redisCLITimeoutSeconds bounds every other redis-cli call.
+	redisCLITimeoutSeconds = 30
+	// redisOldAOFDir is where the AOF files wait, inside the data
+	// volume, until the Redis that runs without them has been checked.
+	redisOldAOFDir = "launch-old-aof"
+)
+
+// RunDatabaseStoppingMarker is printed right before the script stops the
+// old container. A run whose output does not contain it failed before
+// it changed the container.
+const RunDatabaseStoppingMarker = "::LAUNCH::db_step::stopping_old_container"
+
+func orDefault(seconds, fallback int) int {
+	if seconds > 0 {
+		return seconds
+	}
+	return fallback
+}
 
 // redisReconcileScript renders the steps that run before the old
 // container is stopped. Everything here is safe to repeat: a second run
 // finds Redis already in the wanted state and does nothing.
+//
+// redis-cli exits 0 when Redis answers with an error, so the script
+// never trusts its exit code: it compares the reply.
 func redisReconcileScript(cfg DatabaseRunConfig) string {
 	wanted := "no"
 	if cfg.Redis.AppendOnly {
 		wanted = "yes"
 	}
+	aofWait := orDefault(cfg.Redis.AOFWaitSeconds, redisAOFWaitSeconds)
+	saveWait := orDefault(cfg.Redis.SaveWaitSeconds, redisSaveWaitSeconds)
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nREDIS_APPENDONLY=%s\n", wanted)
 	b.WriteString("REDIS_AOF_TURNED_OFF=0\n")
+	b.WriteString("REDIS_KEYS_BEFORE=0\n")
+	b.WriteString("REDIS_NOTE=\"\"\n")
 	// REDISCLI_AUTH keeps the password out of the redis-cli arguments.
-	fmt.Fprintf(&b, `redis_cli() {
-  docker exec -e REDISCLI_AUTH=%s "${CONTAINER_NAME}" redis-cli "$@"
+	fmt.Fprintf(&b, `redis_cli_within() {
+  local limit="$1"
+  shift
+  timeout "${limit}" docker exec -e REDISCLI_AUTH=%s "${CONTAINER_NAME}" redis-cli "$@"
 }
-`, shellEscapeArg(cfg.Redis.Password))
-	b.WriteString(`redis_has_aof() {
-  docker exec "${CONTAINER_NAME}" sh -c "[ -e '${DATA_PATH}/appendonlydir/appendonly.aof.manifest' ] || [ -e '${DATA_PATH}/appendonly.aof' ]"
+redis_cli() {
+  redis_cli_within %d "$@"
 }
-
+`, shellEscapeArg(cfg.Redis.Password), redisCLITimeoutSeconds)
+	// redis-cli follows an error reply with an empty line, so the reply
+	// is the last line that is not empty.
+	fmt.Fprintf(&b, `redis_reply() {
+  redis_cli "$@" 2>&1 | tr -d '\r' | sed '/^$/d' | tail -n 1 || true
+}
+redis_has_aof() {
+  timeout %d docker exec "${CONTAINER_NAME}" sh -c "[ -e '${DATA_PATH}/appendonlydir/appendonly.aof.manifest' ] || [ -e '${DATA_PATH}/appendonly.aof' ]"
+}
+# Keys that carry no expiry cannot vanish on their own, so they are the
+# ones compared before and after the recreate.
+redis_persistent_keys() {
+  local info
+  info=$(redis_cli INFO keyspace 2>/dev/null | tr -d '\r') || return 0
+  awk -F'[=,]' '/^db[0-9]+:keys=/ { n += $2 - $4 } END { print n + 0 }' <<<"${info}"
+}
+`, redisCLITimeoutSeconds)
+	b.WriteString(`
 echo "::LAUNCH::db_step::checking_redis_persistence"
 if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
-  # An unreachable Redis reports nothing here. Neither branch below
-  # runs then, and the volume check further down decides.
-  CURRENT_AOF=$(redis_cli CONFIG GET appendonly 2>/dev/null | tail -n 1 | tr -d '\r' || true)
+  CURRENT_AOF=$(redis_reply CONFIG GET appendonly)
+  if [ "${CURRENT_AOF}" != "yes" ] && [ "${CURRENT_AOF}" != "no" ]; then
+    # Redis did not answer. Going on is safe only when the container
+    # already runs in the wanted mode, which its start arguments show.
+    STARTED_WITH_AOF=no
+    STARTED_ARGS=$(docker inspect --format '{{json .Args}}' "${CONTAINER_NAME}" 2>/dev/null || true)
+    case "${STARTED_ARGS}" in
+      *'"--appendonly","yes"'*) STARTED_WITH_AOF=yes ;;
+    esac
+    if [ "${STARTED_WITH_AOF}" != "${REDIS_APPENDONLY}" ]; then
+      echo "Could not read the persistence mode of the running Redis, and it was not started in the wanted mode — the container was left as it is" >&2
+      exit 1
+    fi
+  else
+    REDIS_KEYS_BEFORE=$(redis_persistent_keys)
+    REDIS_KEYS_BEFORE=${REDIS_KEYS_BEFORE:-0}
+  fi
   if [ "${REDIS_APPENDONLY}" = "yes" ] && [ "${CURRENT_AOF}" = "no" ]; then
     echo '** Turn AOF on in the running Redis **'
-    redis_cli CONFIG SET appendonly yes >/dev/null
+    AOF_SET_REPLY=$(redis_reply CONFIG SET appendonly yes)
+    if [ "${AOF_SET_REPLY}" != "OK" ]; then
+      echo "Redis refused to turn AOF on (${AOF_SET_REPLY}) — the container was left as it is" >&2
+      exit 1
+    fi
     AOF_READY=0
 `)
-	fmt.Fprintf(&b, "    for _ in $(seq 1 %d); do\n", redisAOFWaitSeconds)
-	b.WriteString(`      AOF_INFO=$(redis_cli INFO persistence | tr -d '\r')
+	fmt.Fprintf(&b, "    AOF_DEADLINE=$((SECONDS + %d))\n", aofWait)
+	b.WriteString(`    while [ "${SECONDS}" -lt "${AOF_DEADLINE}" ]; do
+      AOF_INFO=$(redis_cli INFO persistence 2>/dev/null | tr -d '\r' || true)
       if grep -q '^aof_enabled:1$' <<<"${AOF_INFO}" \
         && grep -q '^aof_rewrite_in_progress:0$' <<<"${AOF_INFO}" \
         && grep -q '^aof_rewrite_scheduled:0$' <<<"${AOF_INFO}" \
@@ -96,27 +171,58 @@ if docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
       sleep 1
     done
     if [ "${AOF_READY}" != "1" ]; then
+      # Put the running Redis back, so it does not keep writing an AOF
+      # that its start arguments do not ask for.
+      AOF_UNSET_REPLY=$(redis_reply CONFIG SET appendonly no)
+      if [ "${AOF_UNSET_REPLY}" = "OK" ]; then
 `)
 	fmt.Fprintf(&b,
-		"      echo \"Redis did not finish writing the AOF within %d seconds — the container was left running as it is\" >&2\n",
-		redisAOFWaitSeconds,
+		"        echo \"Redis did not finish writing the AOF within %d seconds — AOF was switched back off and the container was left running\" >&2\n",
+		aofWait,
 	)
-	b.WriteString(`      exit 1
+	b.WriteString("      else\n")
+	fmt.Fprintf(&b,
+		"        echo \"Redis did not finish writing the AOF within %d seconds, and switching AOF back off failed (${AOF_UNSET_REPLY}) — the container was left running\" >&2\n",
+		aofWait,
+	)
+	b.WriteString(`      fi
+      exit 1
     fi
   elif [ "${REDIS_APPENDONLY}" = "no" ] && [ "${CURRENT_AOF}" = "yes" ]; then
     # Without the flag Redis loads dump.rdb, so it has to be current.
+    # SAVE is refused while a background save runs, so it is retried.
     echo '** Save a snapshot before turning AOF off **'
-    redis_cli SAVE >/dev/null
+    SAVE_DONE=0
+    SAVE_REPLY=""
+`)
+	fmt.Fprintf(&b, "    SAVE_DEADLINE=$((SECONDS + %d))\n", saveWait)
+	b.WriteString(`    while [ "${SECONDS}" -lt "${SAVE_DEADLINE}" ]; do
+      SAVE_REPLY=$(redis_cli_within "$((SAVE_DEADLINE - SECONDS + 1))" SAVE 2>&1 | tr -d '\r' | sed '/^$/d' | tail -n 1 || true)
+      if [ "${SAVE_REPLY}" = "OK" ]; then
+        SAVE_DONE=1
+        break
+      fi
+      sleep 1
+    done
+`)
+	fmt.Fprintf(&b, `    if [ "${SAVE_DONE}" != "1" ]; then
+      echo "Redis did not save a snapshot within %d seconds (${SAVE_REPLY}) — the container was left as it is, with AOF on" >&2
+      exit 1
+    fi
+    if ! timeout %d docker exec "${CONTAINER_NAME}" sh -c "[ -s '${DATA_PATH}/dump.rdb' ]"; then
+      echo "Redis reported a snapshot but ${DATA_PATH}/dump.rdb is missing or empty — the container was left as it is, with AOF on" >&2
+      exit 1
+    fi
     REDIS_AOF_TURNED_OFF=1
   fi
 fi
-`)
+`, saveWait, redisCLITimeoutSeconds)
 	// Starting with AOF on a volume that holds only a snapshot would
 	// bring Redis up empty. Refuse while the old container still exists.
 	// A wipe makes the question moot.
 	if cfg.Redis.AppendOnly && !cfg.WipeVolume && cfg.VolumeName != "" && cfg.DataPath != "" {
 		b.WriteString(`
-if ! docker run --rm -v "${VOLUME_NAME}:${DATA_PATH}" --entrypoint sh "${IMAGE}" -c "[ ! -s '${DATA_PATH}/dump.rdb' ] || [ -e '${DATA_PATH}/appendonlydir/appendonly.aof.manifest' ] || [ -e '${DATA_PATH}/appendonly.aof' ]"; then
+if ! timeout 60 docker run --rm -v "${VOLUME_NAME}:${DATA_PATH}" --entrypoint sh "${IMAGE}" -c "[ ! -s '${DATA_PATH}/dump.rdb' ] || [ -e '${DATA_PATH}/appendonlydir/appendonly.aof.manifest' ] || [ -e '${DATA_PATH}/appendonly.aof' ]"; then
   echo "The Redis volume holds a snapshot but no AOF, so Redis would start empty with AOF on. Turn AOF off, start the database, then turn AOF on again." >&2
   exit 1
 fi
@@ -125,20 +231,75 @@ fi
 	return b.String()
 }
 
-// redisRemoveStaleAOFScript runs after the old container is gone. Once
-// AOF has been switched off the old AOF files are stale, and leaving
-// them would let a later switch-on mistake them for a finished rewrite.
-// They are removed only when this run took the snapshot itself.
-func redisRemoveStaleAOFScript(cfg DatabaseRunConfig) string {
+// redisSetAsideAOFScript runs after the old container is gone. Once AOF
+// has been switched off the old AOF files are stale, and leaving them in
+// place would let a later switch-on mistake them for a finished rewrite.
+// They are moved, not deleted: until the new container has been checked
+// they are the only other copy of the data. Only a run that took the
+// snapshot itself moves them.
+func redisSetAsideAOFScript(cfg DatabaseRunConfig) string {
 	if cfg.Redis.AppendOnly || cfg.VolumeName == "" || cfg.DataPath == "" {
 		return ""
 	}
-	return `
+	return fmt.Sprintf(`
 if [ "${REDIS_AOF_TURNED_OFF}" = "1" ]; then
-  echo '** Remove the old AOF files **'
-  docker run --rm -v "${VOLUME_NAME}:${DATA_PATH}" --entrypoint sh "${IMAGE}" -c "rm -rf '${DATA_PATH}/appendonlydir' '${DATA_PATH}/appendonly.aof'"
+  echo '** Set the old AOF files aside **'
+  timeout 60 docker run --rm -v "${VOLUME_NAME}:${DATA_PATH}" --entrypoint sh "${IMAGE}" -c "cd '${DATA_PATH}' && rm -rf %[1]s && mkdir %[1]s && { [ ! -e appendonlydir ] || mv appendonlydir %[1]s/; } && { [ ! -e appendonly.aof ] || mv appendonly.aof %[1]s/; }"
+  REDIS_NOTE=" The previous AOF files are kept in ${DATA_PATH}/%[1]s on the volume."
 fi
-`
+`, redisOldAOFDir)
+}
+
+// redisVerifyScript runs after the new container has started. `docker
+// run -d` returning an ID only says the container exists; this waits for
+// Redis to answer, checks that it runs in the wanted mode, and checks
+// that it did not come back without the keys it held.
+func redisVerifyScript(cfg DatabaseRunConfig) string {
+	verifyWait := orDefault(cfg.Redis.VerifyWaitSeconds, redisVerifyWaitSeconds)
+	var b strings.Builder
+	b.WriteString(`echo "::LAUNCH::db_step::verifying_redis"
+echo '** Check that Redis is back **'
+REDIS_UP=0
+`)
+	fmt.Fprintf(&b, "VERIFY_DEADLINE=$((SECONDS + %d))\n", verifyWait)
+	b.WriteString(`while [ "${SECONDS}" -lt "${VERIFY_DEADLINE}" ]; do
+  if [ "$(redis_reply PING)" = "PONG" ]; then
+    REDIS_UP=1
+    break
+  fi
+  sleep 1
+done
+if [ "${REDIS_UP}" != "1" ]; then
+`)
+	fmt.Fprintf(&b,
+		"  echo \"The new Redis container did not answer within %d seconds — it was left running, check its logs.${REDIS_NOTE}\" >&2\n",
+		verifyWait,
+	)
+	b.WriteString(`  exit 1
+fi
+NOW_AOF=$(redis_reply CONFIG GET appendonly)
+if [ "${NOW_AOF}" != "${REDIS_APPENDONLY}" ]; then
+  echo "The new Redis container reports appendonly=${NOW_AOF}, not ${REDIS_APPENDONLY}.${REDIS_NOTE}" >&2
+  exit 1
+fi
+`)
+	// A rebuild wipes the volume, so an empty Redis is the wanted result.
+	if !cfg.WipeVolume {
+		b.WriteString(`if [ "${REDIS_KEYS_BEFORE}" -gt 0 ] && [ "$(redis_persistent_keys)" = "0" ]; then
+  echo "Redis held ${REDIS_KEYS_BEFORE} keys without an expiry before the recreate and holds none now.${REDIS_NOTE}" >&2
+  exit 1
+fi
+`)
+	}
+	if !cfg.Redis.AppendOnly && cfg.VolumeName != "" && cfg.DataPath != "" {
+		fmt.Fprintf(&b, `if [ "${REDIS_AOF_TURNED_OFF}" = "1" ]; then
+  echo '** Remove the old AOF files **'
+  timeout 60 docker exec "${CONTAINER_NAME}" rm -rf "${DATA_PATH}/%[1]s" \
+    || echo "Could not remove ${DATA_PATH}/%[1]s; it is unused and can be deleted by hand" >&2
+fi
+`, redisOldAOFDir)
+	}
+	return b.String()
 }
 
 // DatabaseVolumeName composes the deterministic named-volume label we
@@ -194,7 +355,7 @@ fi
 `)
 
 	if cfg.Redis != nil {
-		b.WriteString(redisRemoveStaleAOFScript(cfg))
+		b.WriteString(redisSetAsideAOFScript(cfg))
 	}
 
 	// Rebuild Database wipes the persistent volume between the stop and
@@ -241,8 +402,13 @@ echo '** Start database container **'
 
 	b.WriteString(`echo "::LAUNCH::container_id::${CONTAINER_ID}"
 echo "::LAUNCH::image_ref::${IMAGE}"
-echo "::LAUNCH::db_step::done"
 `)
+
+	if cfg.Redis != nil {
+		b.WriteString(redisVerifyScript(cfg))
+	}
+
+	b.WriteString("echo \"::LAUNCH::db_step::done\"\n")
 
 	return b.String()
 }

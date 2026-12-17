@@ -535,23 +535,39 @@ func (s *DatabaseService) SetRedisAppendOnly(
 		)
 	}
 
+	// The job gets the setting as it is now. A run that fails before it
+	// changes the container puts it back, so build_config does not claim
+	// a persistence mode the container never got.
+	wasEnabled, wasSet := dockertypes.RedisAppendOnlySetting(db.BuildConfig)
+	task, err := jobs.NewSetRedisAppendOnlyTask(
+		db.ID, serverID, teamID,
+		jobs.RedisAppendOnlyState{Set: wasSet, Enabled: wasEnabled},
+	)
+	if err != nil {
+		return dto.DatabaseResponse{}, err
+	}
+
 	// Start from the existing map so the Advanced knobs are kept.
-	build := map[string]any{}
+	before := dbtype.JSONMap{}
+	build := dbtype.JSONMap{}
 	for k, v := range db.BuildConfig {
+		before[k] = v
 		build[k] = v
 	}
 	build[dockertypes.BuildConfigRedisAppendOnly] = req.Enabled
 	if err := s.Repos().Database().UpdateFields(ctx, db.ID, map[string]any{
-		"build_config": dbtype.JSONMap(build),
+		"build_config": build,
 	}); err != nil {
 		return dto.DatabaseResponse{}, err
 	}
 
-	task, err := jobs.NewRunDatabaseTask(db.ID, serverID, teamID)
-	if err != nil {
-		return dto.DatabaseResponse{}, err
-	}
 	if err := s.EnqueueTask(task); err != nil {
+		// Nothing will apply the setting, so it must not stay stored.
+		if revertErr := s.Repos().Database().UpdateFields(ctx, db.ID, map[string]any{
+			"build_config": before,
+		}); revertErr != nil {
+			s.LogError(revertErr, "failed to put the AOF setting back after a failed dispatch", "database_id", db.ID)
+		}
 		return dto.DatabaseResponse{}, err
 	}
 

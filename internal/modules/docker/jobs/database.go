@@ -37,6 +37,41 @@ type RunDatabasePayload struct {
 	ServerID   string `json:"server_id"`
 	TeamID     string `json:"team_id"`
 	WipeVolume bool   `json:"wipe_volume,omitempty"`
+	// RedisAppendOnlyWas is set only by the AOF toggle. It carries the
+	// setting the database had before the request, so a run that fails
+	// before it changes the container can put the setting back.
+	RedisAppendOnlyWas *RedisAppendOnlyState `json:"redis_appendonly_was,omitempty"`
+}
+
+// RedisAppendOnlyState is one value of build_config.redis_appendonly:
+// Set is false when the key was absent.
+type RedisAppendOnlyState struct {
+	Set     bool `json:"set"`
+	Enabled bool `json:"enabled"`
+}
+
+// redisAppendOnlyReverted returns build with the AOF setting put back to
+// was. The other keys are kept.
+func redisAppendOnlyReverted(build map[string]any, was RedisAppendOnlyState) dbtype.JSONMap {
+	out := dbtype.JSONMap{}
+	for k, v := range build {
+		out[k] = v
+	}
+	if was.Set {
+		out[dockertypes.BuildConfigRedisAppendOnly] = was.Enabled
+	} else {
+		delete(out, dockertypes.BuildConfigRedisAppendOnly)
+	}
+	return out
+}
+
+// runLeftContainerAlone reports whether a failed run stopped before it
+// changed the container: the script's output was received, and it never
+// reached the step that stops the old container.
+func runLeftContainerAlone(runErr error, output string) bool {
+	return runErr == nil &&
+		strings.Contains(output, "::LAUNCH::db_step::pulling_image") &&
+		!strings.Contains(output, tasks.RunDatabaseStoppingMarker)
 }
 
 // DatabaseLifecyclePayload is the message for start/stop/restart/rm.
@@ -104,6 +139,7 @@ func (j *RunDatabaseJob) Handle(ctx context.Context) error {
 		j.broadcastDeployment("docker.database.deployment.started", deployment, "")
 	}
 
+	statusBefore := j.db.Status
 	if err := j.Deps.Repos.Database().UpdateFields(ctx, j.db.ID, map[string]any{
 		"status": dockertypes.ApplicationStatusBuilding,
 	}); err != nil {
@@ -148,6 +184,14 @@ func (j *RunDatabaseJob) Handle(ctx context.Context) error {
 		if deployment != nil {
 			finalizeDeploymentRow(ctx, j.Deps, deployment.ID, dockertypes.DeploymentStatusFailed, errMsg)
 			j.broadcastDeployment("docker.database.deployment.failed", deployment, errMsg)
+		}
+		// A Redis run that stopped at one of its own checks has not
+		// changed the container. Reporting the database as failed would
+		// be wrong, and so would keeping a setting that was not applied.
+		if cfg.Redis != nil && statusBefore == dockertypes.ApplicationStatusRunning &&
+			runLeftContainerAlone(runErr, output) {
+			j.markLeftAlone(ctx, errMsg)
+			return nil
 		}
 		j.markFailed(ctx, errMsg)
 		return nil
@@ -288,6 +332,29 @@ func (j *RunDatabaseJob) buildRunConfig(ctx context.Context) (tasks.DatabaseRunC
 	}
 
 	return cfg, nil
+}
+
+// markLeftAlone records a run that failed before it changed the
+// container: the database goes back to running, and an AOF setting that
+// this run was meant to apply goes back to what it was. The failure is
+// still broadcast, with the status the database really has.
+func (j *RunDatabaseJob) markLeftAlone(ctx context.Context, errMsg string) {
+	updates := map[string]any{"status": dockertypes.ApplicationStatusRunning}
+	if was := j.Payload.RedisAppendOnlyWas; was != nil {
+		updates["build_config"] = redisAppendOnlyReverted(j.db.BuildConfig, *was)
+	}
+	if err := j.Deps.Repos.Database().UpdateFields(ctx, j.db.ID, updates); err != nil {
+		j.Deps.Logger.Error().Err(err).Str("database_id", j.db.ID).
+			Msg("failed to put the database back after an untouched run")
+	}
+	j.Deps.BroadcastToTeam(j.Payload.TeamID, "docker.database.failed", map[string]any{
+		"id":         j.db.ID,
+		"server_id":  j.Payload.ServerID,
+		"team_id":    j.Payload.TeamID,
+		"project_id": j.db.ProjectID,
+		"status":     string(dockertypes.ApplicationStatusRunning),
+		"error":      summariseDatabaseRunError(nil, errMsg),
+	})
 }
 
 func (j *RunDatabaseJob) markFailed(ctx context.Context, errMsg string) {
@@ -522,6 +589,21 @@ func NewRunDatabaseTask(databaseID, serverID, teamID string) (*asynq.Task, error
 		DatabaseID: databaseID,
 		ServerID:   serverID,
 		TeamID:     teamID,
+	}, pkgjobs.Dedup("docker-run-database", databaseID))
+}
+
+// NewSetRedisAppendOnlyTask is the run-database task for the AOF toggle.
+// It is the same recreate, and shares its dedup key; it only adds the
+// previous setting, which the job restores when the run fails before it
+// changes the container.
+func NewSetRedisAppendOnlyTask(
+	databaseID, serverID, teamID string, was RedisAppendOnlyState,
+) (*asynq.Task, error) {
+	return pkgjobs.TaskWithID(TypeRunDatabase, RunDatabasePayload{
+		DatabaseID:         databaseID,
+		ServerID:           serverID,
+		TeamID:             teamID,
+		RedisAppendOnlyWas: &was,
 	}, pkgjobs.Dedup("docker-run-database", databaseID))
 }
 

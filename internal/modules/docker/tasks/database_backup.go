@@ -43,6 +43,11 @@ type BackupRunConfig struct {
 	EncryptionPublicKey string
 }
 
+// backupEncryptTimeoutSeconds bounds the age step of an encrypted backup.
+// Encryption is local and CPU-bound, so it needs far less than the task's
+// 60 minutes; the rest of that budget stays with the dump and the upload.
+const backupEncryptTimeoutSeconds = 900
+
 // RunBackupScript renders the bash that dumps the database inside the
 // running container, streams the dump to a local temp file, and uploads
 // it to S3 via the aws CLI. AWS CLI is assumed to be installed on the
@@ -135,9 +140,18 @@ fi
 	if encrypt {
 		b.WriteString("\necho \"==> Encrypting the archive with age...\"\n")
 		b.WriteString("ENCRYPTED_FILE=\"${TMP_FILE}" + dockertypes.EncryptedBackupSuffix + "\"\n")
-		fmt.Fprintf(&b, "age --encrypt --recipient %s --output \"${ENCRYPTED_FILE}\" \"${TMP_FILE}\"\n",
-			shellEscapeArg(cfg.EncryptionPublicKey))
-		b.WriteString(`rm -f "${TMP_FILE}"
+		// age gets its own wall-clock limit on top of the task's: a hung
+		// encryption should fail with a message that names it, not run
+		// until the whole task is killed.
+		fmt.Fprintf(&b,
+			"if ! timeout %ds age --encrypt --recipient %s --output \"${ENCRYPTED_FILE}\" \"${TMP_FILE}\"; then\n",
+			backupEncryptTimeoutSeconds, shellEscapeArg(cfg.EncryptionPublicKey))
+		fmt.Fprintf(&b,
+			"  echo \"encryption failed or did not finish within %d seconds — nothing was uploaded\" >&2\n",
+			backupEncryptTimeoutSeconds)
+		b.WriteString(`  exit 1
+fi
+rm -f "${TMP_FILE}"
 if [ ! -s "${ENCRYPTED_FILE}" ]; then
   echo "encryption produced an empty file — refusing to upload" >&2
   exit 1

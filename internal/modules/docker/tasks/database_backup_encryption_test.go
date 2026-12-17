@@ -71,6 +71,66 @@ func TestRunBackupScript_EncryptionOrder(t *testing.T) {
 	}
 }
 
+func TestRunBackupScript_EncryptionHasItsOwnTimeLimit(t *testing.T) {
+	// A hung age must fail on its own limit, with a message that names the
+	// step, and must leave the script before the upload.
+	script := RunBackupScript(encryptedBackupConfig())
+
+	if !strings.Contains(script, `if ! timeout 900s age --encrypt`) {
+		t.Errorf("age must run under its own timeout\n----\n%s", script)
+	}
+	if backupEncryptTimeoutSeconds >= 3600 {
+		t.Errorf("the age limit (%ds) must be shorter than the task's 3600s", backupEncryptTimeoutSeconds)
+	}
+	failure := strings.Index(script, "encryption failed or did not finish within 900 seconds")
+	upload := strings.Index(script, "launch-agent upload")
+	if failure < 0 || upload < 0 || failure > upload {
+		t.Errorf("the encryption failure exit must come before the upload\n----\n%s", script)
+	}
+}
+
+func TestRunBackupScript_EncryptsEveryEngine(t *testing.T) {
+	// The encryption step is shared, but the archive name is per engine.
+	for _, tc := range []struct {
+		engine dockertypes.DatabaseEngine
+		ext    string
+	}{
+		{dockertypes.DatabaseEnginePostgres, "sql"},
+		{dockertypes.DatabaseEngineMySQL, "sql"},
+		{dockertypes.DatabaseEngineMariaDB, "sql"},
+		{dockertypes.DatabaseEngineMongo, "bson"},
+		{dockertypes.DatabaseEngineRedis, "rdb"},
+	} {
+		t.Run(string(tc.engine), func(t *testing.T) {
+			cfg := encryptedBackupConfig()
+			cfg.Engine = tc.engine
+
+			key := composeObjectKey(cfg)
+			wantSuffix := "/01HZ." + tc.ext + ".gz.age"
+			if !strings.HasSuffix(key, wantSuffix) {
+				t.Errorf("object key %q must end with %q", key, wantSuffix)
+			}
+			if !dockertypes.IsEncryptedBackupObject(key) {
+				t.Errorf("object key %q must be recognised as encrypted", key)
+			}
+
+			script := RunBackupScript(cfg)
+			for _, want := range []string{
+				"TMP_FILE=${TMP_DIR}/dump." + tc.ext + ".gz",
+				`age --encrypt --recipient ` + testBackupRecipient,
+				`launch-agent upload --file "${ENCRYPTED_FILE}"`,
+			} {
+				if !strings.Contains(script, want) {
+					t.Errorf("script missing %q\n----\n%s", want, script)
+				}
+			}
+			if strings.Contains(script, `launch-agent upload --file "${TMP_FILE}"`) {
+				t.Errorf("script uploads the plaintext archive\n----\n%s", script)
+			}
+		})
+	}
+}
+
 func TestRunBackupScript_NoKeyLeavesAgeOut(t *testing.T) {
 	cfg := encryptedBackupConfig()
 	cfg.EncryptionPublicKey = ""

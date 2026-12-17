@@ -66,8 +66,7 @@ func (p *CloudflareProvider) ValidateCredentials(ctx context.Context) error {
 	return p.Get(ctx, "/user/tokens/verify", &result)
 }
 
-// AddDomain adds a new domain (zone) to Cloudflare
-func (p *CloudflareProvider) AddDomain(ctx context.Context, domainName string) (string, error) {
+func (p *CloudflareProvider) EnsureDomain(ctx context.Context, domainName string) (string, error) {
 	p.SetDomain(domainName)
 
 	// Check if zone already exists

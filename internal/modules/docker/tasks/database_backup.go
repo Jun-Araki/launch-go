@@ -396,40 +396,39 @@ type RestoreBackupConfig struct {
 	ForcePathStyle bool
 }
 
-// RestoreBackupScript downloads the snapshot from S3 and restores it
-// into the running container.
-//
-// Two ingest flavours:
-//
-//   - **Pipe ingest** (Postgres / MySQL / MariaDB / Mongo): the
-//     decompressed dump is piped into `docker exec -i …` so the
-//     engine's CLI consumes it on stdin. The pipe runs from a
-//     gunzip of the downloaded file.
-//
-//   - **File ingest** (Redis): the engine reads `dump.rdb` at startup,
-//     not from stdin, so we stop the container, copy the decompressed
-//     file in via `docker cp` (which works on stopped containers),
-//     then start it back up. Redis loads the new RDB on boot.
-//
-// Either way, the AWS auth + download stanza is shared.
 func RestoreBackupScript(cfg RestoreBackupConfig) string {
 	var b strings.Builder
-	b.WriteString("#!/usr/bin/env bash\n")
-	b.WriteString("set -euo pipefail\n\n")
-	fmt.Fprintf(&b, "RUN_ID=%q\n", cfg.RunID)
-	fmt.Fprintf(&b, "CONTAINER=%q\n", cfg.ContainerName)
-	fmt.Fprintf(&b, "OBJECT_KEY=%q\n", cfg.ObjectKey)
-	fmt.Fprintf(&b, "TMP_DIR=/var/lib/launch/restore/${RUN_ID}\n")
-	b.WriteString(`TMP_FILE="${TMP_DIR}/dump.gz"
-TMP_UNZIP="${TMP_DIR}/dump"
-
+	b.WriteString("#!/usr/bin/env bash\nset -euo pipefail\numask 077\n\n")
+	fmt.Fprintf(&b, "CONTAINER=%s\n", shellEscapeArg(cfg.ContainerName))
+	fmt.Fprintf(&b, "OBJECT_KEY=%s\n", shellEscapeArg(cfg.ObjectKey))
+	b.WriteString(`
 if ! command -v launch-agent >/dev/null 2>&1; then
   echo "launch-agent not installed on this server — restores require the Launch agent" >&2
   exit 1
 fi
 
-mkdir -p "${TMP_DIR}"
-trap 'rm -rf "${TMP_DIR}"' EXIT
+mkdir -p /var/lib/launch/restore
+TMP_DIR=$(mktemp -d /var/lib/launch/restore/restore.XXXXXX)
+TMP_FILE="${TMP_DIR}/dump.gz"
+TMP_UNZIP="${TMP_DIR}/dump"
+RESTORE_STARTED=0
+cleanup_engine() { :; }
+cleanup_restore() {
+  local status=$?
+  trap - EXIT
+  if [ "$status" -ne 0 ]; then
+    echo "::LAUNCH::restore_step::failed" >&2
+    if [ "$RESTORE_STARTED" -eq 1 ]; then
+      echo "Restore failed after ingestion started. Inspect the target before retrying; nontransactional engines may contain partial changes." >&2
+    else
+      echo "Restore failed before database ingestion; the target was not changed by this operation." >&2
+    fi
+  fi
+  cleanup_engine
+  rm -rf -- "${TMP_DIR}"
+  exit "$status"
+}
+trap cleanup_restore EXIT
 
 echo "::LAUNCH::restore_step::downloading"
 `)
@@ -437,56 +436,112 @@ echo "::LAUNCH::restore_step::downloading"
 	fmt.Fprintf(&b, "export AWS_SECRET_ACCESS_KEY=%s\n", shellEscapeArg(cfg.SecretKey))
 	fmt.Fprintf(&b, "launch-agent download --key \"${OBJECT_KEY}\" --dest \"${TMP_FILE}\"%s\n",
 		launchAgentS3Flags(cfg.Bucket, cfg.Region, cfg.Endpoint, cfg.ForcePathStyle))
-
+	if cfg.Engine != dockertypes.DatabaseEnginePostgres && cfg.Engine != dockertypes.DatabaseEngineRedis {
+		b.WriteString("echo \"::LAUNCH::restore_step::restoring\"\nRESTORE_STARTED=1\n")
+		b.WriteString("gunzip -c \"${TMP_FILE}\" | " + restoreIngestCommand(cfg) + "\n")
+		b.WriteString("echo \"::LAUNCH::restore_step::done\"\n")
+		return b.String()
+	}
+	b.WriteString(`
+echo "::LAUNCH::restore_step::validating"
+if [ ! -f "${TMP_FILE}" ] || [ ! -r "${TMP_FILE}" ] || [ ! -s "${TMP_FILE}" ]; then
+  echo "Backup archive is missing, unreadable, or empty." >&2
+  exit 1
+fi
+if ! gunzip -c -- "${TMP_FILE}" > "${TMP_UNZIP}"; then
+  echo "Backup archive could not be fully decompressed. Check archive integrity and available disk space." >&2
+  exit 1
+fi
+if [ ! -s "${TMP_UNZIP}" ]; then
+  echo "Backup contains no data; refusing to restore an empty snapshot." >&2
+  exit 1
+fi
+`)
+	if cfg.Engine == dockertypes.DatabaseEnginePostgres {
+		b.WriteString(postgresRestorePreflight(cfg))
+	} else {
+		b.WriteString(`REDIS_IMAGE=$(docker inspect -f '{{.Image}}' "$CONTAINER")
+if ! docker run --rm --pull=never --network none -i --user redis --entrypoint redis-check-rdb "$REDIS_IMAGE" /dev/stdin < "$TMP_UNZIP" >/dev/null 2>&1; then
+  echo "Could not validate this snapshot with the target Redis image. Check the backup and Redis version." >&2
+  exit 1
+fi
+`)
+	}
 	b.WriteString(`
 echo "::LAUNCH::restore_step::restoring"
+RESTORE_STARTED=1
 `)
-
-	// Redis lives in its own world (file-based, no stdin restore).
-	// Everything else uses the gunzip-into-exec pipeline.
 	if cfg.Engine == dockertypes.DatabaseEngineRedis {
-		// 1. Decompress the dump to a known path on the host.
-		// 2. Stop the container so Redis isn't holding /data/dump.rdb open
-		//    (and won't overwrite it on shutdown via the SAVE-on-exit).
-		// 3. docker cp overwrites the in-volume dump.rdb. Works on a
-		//    stopped container; the file lands in the same /data volume
-		//    Redis was using.
-		// 4. Start the container — Redis reads /data/dump.rdb on boot
-		//    and replays the snapshot into memory.
-		//
-		// The container-name vs. compose-managed concern: we use the
-		// concrete container the row provisioned (`launch-db-<…>`), not
-		// a compose service name. `docker start` on a stopped
-		// non-compose container is a no-frills lifecycle bump.
-		b.WriteString(`gunzip -c "${TMP_FILE}" > "${TMP_UNZIP}"
-echo "stopping ${CONTAINER}…"
+		b.WriteString(`echo "stopping ${CONTAINER}…"
 docker stop "${CONTAINER}" >/dev/null
 echo "copying dump.rdb into ${CONTAINER}…"
 docker cp "${TMP_UNZIP}" "${CONTAINER}:/data/dump.rdb"
 echo "starting ${CONTAINER}…"
 docker start "${CONTAINER}" >/dev/null
 `)
+		b.WriteString(redisReadinessCheck(cfg))
 	} else {
-		ingest := restoreIngestCommand(cfg)
-		b.WriteString("gunzip -c \"${TMP_FILE}\" | ")
-		b.WriteString(ingest)
-		b.WriteString("\n")
+		b.WriteString(restoreIngestCommand(cfg))
+		b.WriteString(" < \"${TMP_UNZIP}\"\n")
 	}
-
 	b.WriteString("echo \"::LAUNCH::restore_step::done\"\n")
 	return b.String()
 }
 
-// restoreIngestCommand returns the per-engine ingest command for the
-// pipe-restore path. Each one reads from stdin (so we can pipe gunzip
-// output straight in) and runs inside the running container via
-// `docker exec -i`. Redis isn't here — it has its own file-based
-// restore path inline in RestoreBackupScript.
+// redisRestoreReadyTimeoutSeconds bounds how long the restore waits for
+// Redis to load the copied snapshot. Large datasets take a while to load,
+// so this is generous; the container-state check below fails fast when
+// Redis exits instead.
+const redisRestoreReadyTimeoutSeconds = 600
+
+// redisReadinessCheck returns the script stanza that runs after the
+// restored Redis container starts. `docker start` returns as soon as the
+// process launches, so a snapshot Redis cannot read (for example one from
+// a newer Redis) would otherwise be reported as a successful restore while
+// the container crash-loops. The stanza polls PING until Redis answers
+// PONG (it answers LOADING while it replays the file), fails fast when the
+// container is no longer running, and fails with the container's recent
+// logs on timeout.
+func redisReadinessCheck(cfg RestoreBackupConfig) string {
+	auth := ""
+	if cfg.Password != "" {
+		auth = "-e REDISCLI_AUTH=" + shellEscapeArg(cfg.Password) + " "
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "READY_TIMEOUT=%d\n", redisRestoreReadyTimeoutSeconds)
+	b.WriteString(`echo "waiting for ${CONTAINER} to load the snapshot…"
+READY=0
+DEADLINE=$((SECONDS + READY_TIMEOUT))
+while (( SECONDS < DEADLINE )); do
+  STATE="$(timeout -k 2s 5s docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || true)"
+  if [ "${STATE}" != "running" ]; then
+    echo "${CONTAINER} is ${STATE:-missing} after the restore; Redis could not load the snapshot" >&2
+    timeout -k 2s 5s docker logs --tail 50 "${CONTAINER}" >&2 || true
+    exit 1
+  fi
+`)
+	fmt.Fprintf(&b, "  PING_REPLY=\"$(timeout -k 2s 5s docker exec %s\"${CONTAINER}\" redis-cli PING 2>/dev/null || true)\"\n", auth)
+	b.WriteString(`  if [ "${PING_REPLY}" = "PONG" ]; then
+    READY=1
+    break
+  fi
+  sleep 1
+done
+if [ "${READY}" != "1" ]; then
+  echo "${CONTAINER} did not answer PING within ${READY_TIMEOUT}s after the restore" >&2
+  timeout -k 2s 5s docker logs --tail 50 "${CONTAINER}" >&2 || true
+  exit 1
+fi
+echo "${CONTAINER} is ready"
+`)
+	return b.String()
+}
+
 func restoreIngestCommand(cfg RestoreBackupConfig) string {
 	switch cfg.Engine {
 	case dockertypes.DatabaseEnginePostgres:
 		return fmt.Sprintf(
-			`docker exec -i -e PGPASSWORD=%s %s psql -U %s -d %s`,
+			`docker exec -i -e PGPASSWORD=%s %s psql -v ON_ERROR_STOP=1 -X --single-transaction -U %s -d %s --file=-`,
 			shellEscapeArg(cfg.Password),
 			shellEscapeArg(cfg.ContainerName),
 			shellEscapeArg(cfg.Username),

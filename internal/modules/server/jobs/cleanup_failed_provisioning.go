@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/kkz6/launch-go/internal/modules/server/models"
+	"github.com/kkz6/launch-go/internal/modules/server/providers"
 	"github.com/kkz6/launch-go/internal/modules/server/repositories"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
 	pkgjobs "github.com/kkz6/launch-go/internal/pkg/jobs"
@@ -20,6 +21,7 @@ import (
 const TypeCleanupFailedProvisioning = "server:cleanup_failed_provisioning"
 
 type CleanupFailedProvisioningPayload struct {
+	Attempt          int64   `json:"attempt,omitempty"`
 	ServerID         string  `json:"server_id"`
 	TeamID           string  `json:"team_id"`
 	UserID           *string `json:"user_id,omitempty"`
@@ -55,7 +57,7 @@ func (j *CleanupFailedProvisioningJob) Handle(ctx context.Context) error {
 			j.rejected = errors.Is(err, gorm.ErrRecordNotFound)
 			return fmt.Errorf("find server: %w", err)
 		}
-		if j.server.Status != types.ServerStatusFailed {
+		if j.server.Status != types.ServerStatusFailed || j.server.ArchivedAt != nil || j.server.ProvisionAttempt != j.Payload.Attempt || j.Payload.Attempt != 0 {
 			j.rejected = true
 			return nil
 		}
@@ -72,12 +74,15 @@ func (j *CleanupFailedProvisioningJob) Handle(ctx context.Context) error {
 				return err
 			}
 		}
-		if cloud {
+		if cloud && j.server.CloudCreateState != models.CloudCreateDeleted {
+			id, err := providers.ProvisionInstanceID(j.server)
+			if err != nil || id == "" || j.server.CloudCreateState == models.CloudCreatePending {
+				return errors.New("cannot verify cloud instance for provisioning cleanup")
+			}
 			provider, credentials, err := resolveServerProvider(ctx, j.server, repos, j.Deps.ProviderFactory)
 			if err != nil {
 				return err
 			}
-			// Providers own instance-ID validation and any secondary cleanup.
 			if err := provider.Delete(ctx, j.server, credentials); err != nil {
 				return fmt.Errorf("delete server from provider: %w", err)
 			}
@@ -85,10 +90,11 @@ func (j *CleanupFailedProvisioningJob) Handle(ctx context.Context) error {
 				// The removed host can no longer be reached or trusted. Preserve
 				// provider metadata so a repeated deletion remains idempotent.
 				if err := tx.Model(j.server).Updates(map[string]any{
-					"connected":    false,
-					"host_key":     "",
-					"public_ipv4":  nil,
-					"private_ipv4": nil,
+					"cloud_create_state": models.CloudCreateDeleted,
+					"connected":          false,
+					"host_key":           "",
+					"public_ipv4":        nil,
+					"private_ipv4":       nil,
 				}).Error; err != nil {
 					return fmt.Errorf("mark removed server disconnected: %w", err)
 				}
@@ -137,7 +143,7 @@ func (j *CleanupFailedProvisioningJob) Failed(ctx context.Context, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	server, findErr := j.Deps.Repos.Server().FindByIDAndTeam(ctx, j.Payload.ServerID, j.Payload.TeamID)
-	if findErr != nil || server == nil || server.Status != types.ServerStatusFailed {
+	if findErr != nil || server == nil || server.Status != types.ServerStatusFailed || server.ProvisionAttempt != j.Payload.Attempt {
 		return
 	}
 	j.Deps.BroadcastServerEvent(server, "server.cleanup_failed", map[string]any{
@@ -146,9 +152,11 @@ func (j *CleanupFailedProvisioningJob) Failed(ctx context.Context, err error) {
 	})
 }
 
-func NewCleanupFailedProvisioningTask(serverID, teamID string, serverProviderID string, userID *string, reason string, deleteRecord bool) (*asynq.Task, error) {
+func NewCleanupFailedProvisioningTask(serverID, teamID string, serverProviderID string, userID *string, reason string, deleteRecord bool, attempt ...int64) (*asynq.Task, error) {
+	taskID, generation := provisionTaskID("cleanup_provisioning", serverID, attempt)
 	return pkgjobs.TaskWithID(TypeCleanupFailedProvisioning,
 		CleanupFailedProvisioningPayload{
+			Attempt:          generation,
 			ServerID:         serverID,
 			TeamID:           teamID,
 			ServerProviderID: serverProviderID,
@@ -156,6 +164,6 @@ func NewCleanupFailedProvisioningTask(serverID, teamID string, serverProviderID 
 			Reason:           reason,
 			DeleteRecord:     deleteRecord,
 		},
-		pkgjobs.Dedup("cleanup_provisioning", serverID),
+		taskID,
 	)
 }

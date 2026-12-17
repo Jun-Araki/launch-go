@@ -13,16 +13,17 @@ import (
 
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/pkg/dbtype"
+	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 )
 
-func deleteTestProviders(baseURL string) map[string]Provider {
-	do := NewDigitalOceanProvider(nil)
+func testCloudProviders(baseURL string, generator sshkey.Generator) map[string]Provider {
+	do := NewDigitalOceanProvider(generator)
 	do.baseURL = baseURL
-	het := NewHetznerProvider(nil)
+	het := NewHetznerProvider(generator)
 	het.baseURL = baseURL
-	lin := NewLinodeProvider(nil)
+	lin := NewLinodeProvider(generator)
 	lin.baseURL = baseURL
-	vul := NewVultrProvider(nil)
+	vul := NewVultrProvider(generator)
 	vul.baseURL = baseURL
 	return map[string]Provider{"digitalocean": do, "hetzner": het, "linode": lin, "vultr": vul}
 }
@@ -52,7 +53,7 @@ func TestCloudDeleteLegacyNumericIDs(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				}))
 				defer api.Close()
-				err := deleteTestProviders(api.URL)[provider.name].Delete(context.Background(), &models.Server{ProviderData: data}, map[string]any{"token": "test-token"})
+				err := testCloudProviders(api.URL, nil)[provider.name].Delete(context.Background(), &models.Server{ProviderData: data}, map[string]any{"token": "test-token"})
 				require.NoError(t, err)
 				require.Equal(t, []string{provider.path + "56516756"}, paths)
 			})
@@ -75,7 +76,7 @@ func TestCloudDeleteRejectsInvalidPrimaryIDWithoutFallback(t *testing.T) {
 			defer api.Close()
 			for _, invalid := range []any{nil, "", float64(0), float64(-1), 123.5, float64(1 << 53), math.NaN(), math.Inf(1), true, map[string]any{"id": 123}} {
 				data := dbtype.JSONMap{provider.key: invalid, "provider_server_id": "999"}
-				err := deleteTestProviders(api.URL)[provider.name].Delete(context.Background(), &models.Server{ProviderData: data}, map[string]any{"token": "test-token"})
+				err := testCloudProviders(api.URL, nil)[provider.name].Delete(context.Background(), &models.Server{ProviderData: data}, map[string]any{"token": "test-token"})
 				require.ErrorContains(t, err, "instance ID is missing")
 			}
 			require.Zero(t, requests, "an invalid primary ID must not target the fallback resource")
@@ -98,7 +99,7 @@ func TestCloudDeleteRequiresProviderSuccess(t *testing.T) {
 				}))
 				defer api.Close()
 				server := &models.Server{ProviderData: dbtype.JSONMap{"provider_server_id": "instance-1", "ssh_key_id": "key-1"}}
-				err := deleteTestProviders(api.URL)[name].Delete(context.Background(), server, map[string]any{"token": "test-token"})
+				err := testCloudProviders(api.URL, nil)[name].Delete(context.Background(), server, map[string]any{"token": "test-token"})
 				if status == http.StatusUnauthorized || status == http.StatusForbidden {
 					require.Error(t, err)
 					var failure *DeletionHTTPError
@@ -117,7 +118,7 @@ func TestCloudDeleteRequiresProviderSuccess(t *testing.T) {
 }
 
 func TestCloudDeleteMissingIDAndAWSFailClosed(t *testing.T) {
-	for name, provider := range deleteTestProviders("http://127.0.0.1:1") {
+	for name, provider := range testCloudProviders("http://127.0.0.1:1", nil) {
 		t.Run(name, func(t *testing.T) {
 			for _, data := range []dbtype.JSONMap{nil, {"ssh_key_id": "key-only"}} {
 				err := provider.Delete(context.Background(), &models.Server{ProviderData: data}, map[string]any{"token": "test-token"})
@@ -133,7 +134,7 @@ func TestCloudDeleteTransportFailureAndSecondaryCleanup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			err := deleteTestProviders("http://127.0.0.1:1")[name].Delete(ctx, &models.Server{ProviderData: dbtype.JSONMap{"provider_server_id": "instance-1"}}, map[string]any{"token": "test-token"})
+			err := testCloudProviders("http://127.0.0.1:1", nil)[name].Delete(ctx, &models.Server{ProviderData: dbtype.JSONMap{"provider_server_id": "instance-1"}}, map[string]any{"token": "test-token"})
 			require.Error(t, err)
 		})
 	}
@@ -149,9 +150,29 @@ func TestCloudDeleteTransportFailureAndSecondaryCleanup(t *testing.T) {
 				}
 			}))
 			defer api.Close()
-			err := deleteTestProviders(api.URL)[name].Delete(context.Background(), &models.Server{ProviderData: dbtype.JSONMap{"provider_server_id": "instance-1", "ssh_key_id": "key-1"}}, map[string]any{"token": "test-token"})
+			err := testCloudProviders(api.URL, nil)[name].Delete(context.Background(), &models.Server{ProviderData: dbtype.JSONMap{"provider_server_id": "instance-1", "ssh_key_id": "key-1"}}, map[string]any{"token": "test-token"})
 			require.NoError(t, err)
 			require.Len(t, paths, 2)
+		})
+	}
+}
+
+func TestCloudDeleteDoesNotFollowRedirects(t *testing.T) {
+	for _, name := range []string{"digitalocean", "hetzner", "linode", "vultr"} {
+		t.Run(name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/other-instance" {
+					t.Error("followed resource deletion redirect")
+				}
+				w.Header().Set("Location", "/other-instance")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			}))
+			defer api.Close()
+			server := &models.Server{ProviderData: dbtype.JSONMap{"provider_server_id": "41"}}
+			err := testCloudProviders(api.URL, nil)[name].Delete(t.Context(), server, map[string]any{"token": "test"})
+			var failure *DeletionHTTPError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, http.StatusTemporaryRedirect, failure.StatusCode)
 		})
 	}
 }

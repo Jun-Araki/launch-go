@@ -21,7 +21,8 @@ import (
 	"github.com/kkz6/launch-go/internal/pkg/util"
 )
 
-func TestDeleteCustomServerSerializesConcurrentWorkloadInsertion(t *testing.T) {
+func serverPostgresTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("SERVER_DELETE_TEST_DSN")
 	if dsn == "" {
 		dsn = os.Getenv("MIGRATION_TEST_DSN")
@@ -29,28 +30,35 @@ func TestDeleteCustomServerSerializesConcurrentWorkloadInsertion(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set SERVER_DELETE_TEST_DSN to a disposable PostgreSQL database")
 	}
+	schema := "server_service_" + strings.ToLower(util.NewULID())
+	scopedDSN := dsn
+	if strings.Contains(dsn, "://") {
+		parsed, err := url.Parse(dsn)
+		require.NoError(t, err)
+		query := parsed.Query()
+		query.Set("search_path", schema)
+		parsed.RawQuery = query.Encode()
+		scopedDSN = parsed.String()
+	} else {
+		scopedDSN += " search_path=" + schema
+	}
+	db, err := gorm.Open(postgres.Open(scopedDSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(8)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
+	t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+	return db
+}
+
+func TestDeleteCustomServerSerializesConcurrentWorkloadInsertion(t *testing.T) {
 	for _, table := range []string{"sites", "docker_projects"} {
 		t.Run(table, func(t *testing.T) {
-			schema := "delete_service_" + strings.ToLower(util.NewULID())
-			scopedDSN := dsn
-			if strings.Contains(dsn, "://") {
-				parsed, err := url.Parse(dsn)
-				require.NoError(t, err)
-				query := parsed.Query()
-				query.Set("search_path", schema)
-				parsed.RawQuery = query.Encode()
-				scopedDSN = parsed.String()
-			} else {
-				scopedDSN += " search_path=" + schema
-			}
-			db, err := gorm.Open(postgres.Open(scopedDSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-			require.NoError(t, err)
+			db := serverPostgresTestDB(t)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
-			sqlDB.SetMaxOpenConns(8)
-			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-			require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
-			t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
 			for _, statement := range []string{
 				"CREATE TABLE servers (id TEXT PRIMARY KEY, team_id TEXT, name TEXT, provider TEXT, status TEXT)",
 				"CREATE TABLE sites (id TEXT PRIMARY KEY, server_id TEXT REFERENCES servers(id) ON DELETE CASCADE)",

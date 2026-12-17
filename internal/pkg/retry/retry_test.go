@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -77,26 +78,28 @@ func TestWithBackoff_AllAttemptsFail(t *testing.T) {
 }
 
 func TestWithBackoff_ContextCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cfg := Config{
-		MaxAttempts: 10,
-		Initial:     100 * time.Millisecond,
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cfg := Config{
+			MaxAttempts: 10,
+			Initial:     100 * time.Millisecond,
+		}
 
-	var attempts int32
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+		var attempts int32
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+		}()
 
-	_, err := WithBackoff(ctx, cfg, func() (string, error) {
-		atomic.AddInt32(&attempts, 1)
-		return "", errors.New("failure")
+		_, err := WithBackoff(ctx, cfg, func() (string, error) {
+			atomic.AddInt32(&attempts, 1)
+			return "", errors.New("failure")
+		})
+
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("expected context.Canceled, got %v", err)
+		}
 	})
-
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("expected context.Canceled, got %v", err)
-	}
 }
 
 func TestWithBackoff_DoesNotCallFunctionWhenContextIsAlreadyCanceled(t *testing.T) {
@@ -118,70 +121,74 @@ func TestWithBackoff_DoesNotCallFunctionWhenContextIsAlreadyCanceled(t *testing.
 }
 
 func TestWithBackoff_ExponentialBackoff(t *testing.T) {
-	ctx := context.Background()
-	cfg := Config{
-		MaxAttempts: 4,
-		Initial:     10 * time.Millisecond,
-		Max:         100 * time.Millisecond,
-		Multiplier:  2.0,
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		cfg := Config{
+			MaxAttempts: 4,
+			Initial:     10 * time.Millisecond,
+			Max:         100 * time.Millisecond,
+			Multiplier:  2.0,
+		}
 
-	var delays []time.Duration
-	cfg.OnRetry = func(attempt int, err error, delay time.Duration) {
-		delays = append(delays, delay)
-	}
+		var delays []time.Duration
+		cfg.OnRetry = func(attempt int, err error, delay time.Duration) {
+			delays = append(delays, delay)
+		}
 
-	var attempts int32
-	_, _ = WithBackoff(ctx, cfg, func() (struct{}, error) {
-		atomic.AddInt32(&attempts, 1)
-		return struct{}{}, errors.New("failure")
+		var attempts int32
+		_, _ = WithBackoff(ctx, cfg, func() (struct{}, error) {
+			atomic.AddInt32(&attempts, 1)
+			return struct{}{}, errors.New("failure")
+		})
+
+		// We should have 3 delays (between attempts 1-2, 2-3, 3-4)
+		if len(delays) != 3 {
+			t.Fatalf("expected 3 delays, got %d", len(delays))
+		}
+
+		// First delay should be around 10ms
+		if delays[0] < 5*time.Millisecond || delays[0] > 15*time.Millisecond {
+			t.Errorf("expected first delay around 10ms, got %v", delays[0])
+		}
+
+		// Second delay should be around 20ms
+		if delays[1] < 15*time.Millisecond || delays[1] > 25*time.Millisecond {
+			t.Errorf("expected second delay around 20ms, got %v", delays[1])
+		}
+
+		// Third delay should be around 40ms
+		if delays[2] < 35*time.Millisecond || delays[2] > 45*time.Millisecond {
+			t.Errorf("expected third delay around 40ms, got %v", delays[2])
+		}
 	})
-
-	// We should have 3 delays (between attempts 1-2, 2-3, 3-4)
-	if len(delays) != 3 {
-		t.Fatalf("expected 3 delays, got %d", len(delays))
-	}
-
-	// First delay should be around 10ms
-	if delays[0] < 5*time.Millisecond || delays[0] > 15*time.Millisecond {
-		t.Errorf("expected first delay around 10ms, got %v", delays[0])
-	}
-
-	// Second delay should be around 20ms
-	if delays[1] < 15*time.Millisecond || delays[1] > 25*time.Millisecond {
-		t.Errorf("expected second delay around 20ms, got %v", delays[1])
-	}
-
-	// Third delay should be around 40ms
-	if delays[2] < 35*time.Millisecond || delays[2] > 45*time.Millisecond {
-		t.Errorf("expected third delay around 40ms, got %v", delays[2])
-	}
 }
 
 func TestWithBackoff_MaxDelayCap(t *testing.T) {
-	ctx := context.Background()
-	cfg := Config{
-		MaxAttempts: 5,
-		Initial:     10 * time.Millisecond,
-		Max:         25 * time.Millisecond,
-		Multiplier:  2.0,
-	}
-
-	var delays []time.Duration
-	cfg.OnRetry = func(attempt int, err error, delay time.Duration) {
-		delays = append(delays, delay)
-	}
-
-	_, _ = WithBackoff(ctx, cfg, func() (struct{}, error) {
-		return struct{}{}, errors.New("failure")
-	})
-
-	// Last delays should be capped at 25ms (with some tolerance for jitter-less check)
-	for i := 2; i < len(delays); i++ {
-		if delays[i] > 30*time.Millisecond {
-			t.Errorf("expected delay %d to be capped at 25ms, got %v", i+1, delays[i])
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		cfg := Config{
+			MaxAttempts: 5,
+			Initial:     10 * time.Millisecond,
+			Max:         25 * time.Millisecond,
+			Multiplier:  2.0,
 		}
-	}
+
+		var delays []time.Duration
+		cfg.OnRetry = func(attempt int, err error, delay time.Duration) {
+			delays = append(delays, delay)
+		}
+
+		_, _ = WithBackoff(ctx, cfg, func() (struct{}, error) {
+			return struct{}{}, errors.New("failure")
+		})
+
+		// Last delays should be capped at 25ms (with some tolerance for jitter-less check)
+		for i := 2; i < len(delays); i++ {
+			if delays[i] > 30*time.Millisecond {
+				t.Errorf("expected delay %d to be capped at 25ms, got %v", i+1, delays[i])
+			}
+		}
+	})
 }
 
 func TestWithBackoff_RetryIfFunc(t *testing.T) {
@@ -353,24 +360,26 @@ func TestUntil_MaxAttemptsReached(t *testing.T) {
 }
 
 func TestUntil_ContextCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cfg := Config{
-		MaxAttempts: 100,
-		Initial:     50 * time.Millisecond,
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cfg := Config{
+			MaxAttempts: 100,
+			Initial:     50 * time.Millisecond,
+		}
 
-	go func() {
-		time.Sleep(25 * time.Millisecond)
-		cancel()
-	}()
+		go func() {
+			time.Sleep(25 * time.Millisecond)
+			cancel()
+		}()
 
-	success := Until(ctx, cfg, func() bool {
-		return false
+		success := Until(ctx, cfg, func() bool {
+			return false
+		})
+
+		if success {
+			t.Error("expected failure due to cancellation")
+		}
 	})
-
-	if success {
-		t.Error("expected failure due to cancellation")
-	}
 }
 
 func TestUntil_DoesNotCallFunctionWhenContextIsAlreadyCanceled(t *testing.T) {

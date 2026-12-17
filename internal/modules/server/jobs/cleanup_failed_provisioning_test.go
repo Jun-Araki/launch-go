@@ -50,6 +50,8 @@ func TestCleanupFailedProvisioningScopesOwnershipAndSkipsStaleJobs(t *testing.T)
 		status types.ServerStatus
 	}{
 		{"wrong team", types.ServerStatusFailed},
+		{"older attempt on a newly failed server", types.ServerStatusFailed},
+		{"retrying a reused VM", types.ServerStatusFailed},
 		{"missing server", types.ServerStatusFailed},
 		{"recovered", types.ServerStatusRunning},
 		{"retrying", types.ServerStatusProvisioning},
@@ -60,13 +62,18 @@ func TestCleanupFailedProvisioningScopesOwnershipAndSkipsStaleJobs(t *testing.T)
 			job, db, events, calls := newCleanupTestJob(t, http.StatusNoContent)
 			require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("status", tc.status).Error)
 			switch tc.name {
+			case "retrying a reused VM":
+				job.Payload.Attempt = 2
+				require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("provision_attempt", 2).Error)
+			case "older attempt on a newly failed server":
+				require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("provision_attempt", 1).Error)
 			case "wrong team":
 				job.Payload.TeamID = "team-b"
 			case "missing server":
 				job.Payload.ServerID = "missing"
 			}
 			err := job.Handle(context.Background())
-			if tc.status == types.ServerStatusFailed {
+			if tc.name == "wrong team" || tc.name == "missing server" {
 				require.Error(t, err)
 				job.Failed(context.Background(), err)
 			} else {
@@ -102,6 +109,12 @@ func TestCleanupFailedProvisioningFailsClosed(t *testing.T) {
 		{"payload account with missing current reference", func(t *testing.T, _ *CleanupFailedProvisioningJob, db *gorm.DB) {
 			require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("server_provider_id", nil).Error)
 		}, true},
+		{"uncertain replacement", func(t *testing.T, _ *CleanupFailedProvisioningJob, db *gorm.DB) {
+			require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("cloud_create_state", models.CloudCreatePending).Error)
+		}, false},
+		{"conflicting instance IDs", func(t *testing.T, _ *CleanupFailedProvisioningJob, db *gorm.DB) {
+			require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("provider_data", dbtype.JSONMap{"provider_server_id": "original", "droplet_id": "different"}).Error)
+		}, false},
 		{"missing instance ID", func(t *testing.T, _ *CleanupFailedProvisioningJob, db *gorm.DB) {
 			require.NoError(t, db.Model(&models.Server{}).Where("id = ?", "server-a").Update("provider_data", dbtype.JSONMap{}).Error)
 		}, false},
@@ -179,8 +192,10 @@ func TestCleanupFailedProvisioningRetainsRecordAfterSuccess(t *testing.T) {
 			require.NoError(t, db.First(&models.SSHKey{}, "id = ?", "key-a").Error)
 			if kind == "custom" {
 				requireCleanupConnectionRetained(t, db, types.ServerStatusFailed)
+				require.Empty(t, server.CloudCreateState)
 				require.Zero(t, *calls)
 			} else {
+				require.Equal(t, models.CloudCreateDeleted, server.CloudCreateState)
 				require.False(t, server.Connected)
 				require.Empty(t, server.HostKey)
 				require.Nil(t, server.PublicIPv4)

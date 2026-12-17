@@ -23,9 +23,10 @@ const (
 // ProvisionFreshServerConfig holds all configuration needed to provision a fresh server
 type ProvisionFreshServerConfig struct {
 	// Server and team info for callbacks
-	ServerID   string
-	TeamID     string
-	ServerName string // For notifications
+	ProvisionAttempt int64
+	ServerID         string
+	TeamID           string
+	ServerName       string // For notifications
 
 	// Server info
 	MemoryInMB int
@@ -62,11 +63,24 @@ type ProvisionFreshServerConfig struct {
 
 // provisionCallbackData holds data needed for callback handling
 type provisionCallbackData struct {
-	ServerID       string `json:"server_id"`
-	TeamID         string `json:"team_id"`
-	ServerName     string `json:"server_name"`
-	ServerIP       string `json:"server_ip"`
-	ServerUsername string `json:"server_username"`
+	ProvisionAttempt int64  `json:"provision_attempt,omitempty"`
+	ServerID         string `json:"server_id"`
+	TeamID           string `json:"team_id"`
+	ServerName       string `json:"server_name"`
+	ServerIP         string `json:"server_ip"`
+	ServerUsername   string `json:"server_username"`
+}
+
+func (s provisionCallbackData) finish(ctx context.Context, cbCtx *taskrunner.CallbackContext, updates map[string]any) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	result := cbCtx.DB.WithContext(ctx).Model(&models.Server{}).
+		Where("id = ? AND team_id = ? AND provision_attempt = ? AND status = ?",
+			s.ServerID, s.TeamID, s.ProvisionAttempt, types.ServerStatusProvisioning).Updates(updates)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update server status: %w", result.Error)
+	}
+	return result.RowsAffected == 1, nil
 }
 
 // ProvisionFreshServerTask implements Task and CallbackPayload interfaces
@@ -166,11 +180,12 @@ func ProvisionFreshServer(config ProvisionFreshServerConfig) *ProvisionFreshServ
 			taskrunner.WithTimeoutSeconds(provisioningTimeout(len(config.SetupScripts))),
 		),
 		callback: provisionCallbackData{
-			ServerID:       config.ServerID,
-			TeamID:         config.TeamID,
-			ServerName:     config.ServerName,
-			ServerIP:       config.PublicIPv4,
-			ServerUsername: config.Username,
+			ProvisionAttempt: config.ProvisionAttempt,
+			ServerID:         config.ServerID,
+			TeamID:           config.TeamID,
+			ServerName:       config.ServerName,
+			ServerIP:         config.PublicIPv4,
+			ServerUsername:   config.Username,
 		},
 	}
 }
@@ -197,14 +212,12 @@ func (t *ProvisionFreshServerTask) OnSuccess(ctx context.Context, cbCtx *taskrun
 	now := time.Now()
 
 	// Update server status to running
-	if err := cbCtx.DB.Model(&models.Server{}).
-		Where("id = ?", t.callback.ServerID).
-		Updates(map[string]interface{}{
-			"status":         types.ServerStatusRunning,
-			"provisioned_at": now,
-			"progress":       100,
-		}).Error; err != nil {
-		return fmt.Errorf("failed to update server status: %w", err)
+	if updated, err := t.callback.finish(ctx, cbCtx, map[string]interface{}{
+		"status":         types.ServerStatusRunning,
+		"provisioned_at": now,
+		"progress":       100,
+	}); !updated {
+		return err
 	}
 
 	// Mark all firewall rules as installed (they were configured during provisioning)
@@ -253,10 +266,8 @@ func (t *ProvisionFreshServerTask) OnFailure(ctx context.Context, cbCtx *taskrun
 	}
 
 	// Update server status to failed
-	if err := cbCtx.DB.Model(&models.Server{}).
-		Where("id = ?", t.callback.ServerID).
-		Update("status", types.ServerStatusFailed).Error; err != nil {
-		return fmt.Errorf("failed to update server status: %w", err)
+	if updated, err := t.callback.finish(ctx, cbCtx, map[string]any{"status": types.ServerStatusFailed}); !updated {
+		return err
 	}
 
 	// Broadcast server provision failed event
@@ -294,10 +305,8 @@ func (t *ProvisionFreshServerTask) OnExpired(ctx context.Context, cbCtx *taskrun
 	}
 
 	// Update server status to failed
-	if err := cbCtx.DB.Model(&models.Server{}).
-		Where("id = ?", t.callback.ServerID).
-		Update("status", types.ServerStatusFailed).Error; err != nil {
-		return fmt.Errorf("failed to update server status: %w", err)
+	if updated, err := t.callback.finish(ctx, cbCtx, map[string]any{"status": types.ServerStatusFailed}); !updated {
+		return err
 	}
 
 	// Broadcast server provision timeout event
@@ -326,6 +335,9 @@ func (t *ProvisionFreshServerTask) OnExpired(ctx context.Context, cbCtx *taskrun
 
 // dispatchCleanupJob dispatches the cleanup job for failed provisioning
 func (t *ProvisionFreshServerTask) dispatchCleanupJob(cbCtx *taskrunner.CallbackContext) {
+	if t.callback.ProvisionAttempt != 0 {
+		return
+	}
 	// Dispatch cleanup job via queue
 	if err := cbCtx.DispatchJob("server:cleanup_failed_provisioning", map[string]interface{}{
 		"server_id": t.callback.ServerID,

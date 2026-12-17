@@ -1,6 +1,10 @@
 package tasks
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -281,7 +285,7 @@ func TestRestoreBackupScript_Redis_StopCopyStart(t *testing.T) {
 		`docker stop "${CONTAINER}"`,
 		`docker cp "${TMP_UNZIP}" "${CONTAINER}:/data/dump.rdb"`,
 		`docker start "${CONTAINER}"`,
-		`gunzip -c "${TMP_FILE}" > "${TMP_UNZIP}"`,
+		`gunzip -c -- "${TMP_FILE}" > "${TMP_UNZIP}"`,
 	}
 	for _, want := range mustContain {
 		if !strings.Contains(script, want) {
@@ -293,6 +297,117 @@ func TestRestoreBackupScript_Redis_StopCopyStart(t *testing.T) {
 	// would also be present.
 	if strings.Contains(script, "redis restore is not yet supported") {
 		t.Errorf("redis restore stub string must be removed")
+	}
+}
+
+// TestRestoreBackupScript_Redis_WaitsForReadiness is a regression guard:
+// restoring a Redis 8.2 snapshot into Redis 6 left the target unable to
+// start while the restore reported success, because the script ended right
+// after `docker start`. The script must poll PING after the start and only
+// then emit the done marker.
+func TestRestoreBackupScript_Redis_WaitsForReadiness(t *testing.T) {
+	script := RestoreBackupScript(RestoreBackupConfig{
+		RunID:         "01HZ",
+		ContainerName: "launch-db-redis",
+		Engine:        dockertypes.DatabaseEngineRedis,
+		Password:      "secret",
+		Bucket:        "b",
+		ObjectKey:     "cache/2026-01-01/01HZ.rdb.gz",
+		AccessKey:     "AK",
+		SecretKey:     "SK",
+	})
+
+	start := strings.Index(script, `docker start "${CONTAINER}"`)
+	ping := strings.Index(script, `redis-cli PING`)
+	done := strings.Index(script, "::LAUNCH::restore_step::done")
+	if start < 0 || ping < 0 || done < 0 {
+		t.Fatalf("redis restore script must start, PING, then report done\n----\n%s", script)
+	}
+	if !(start < ping && ping < done) {
+		t.Errorf("PING readiness check must run after docker start and before the done marker\n----\n%s", script)
+	}
+	for _, want := range []string{
+		`docker inspect -f '{{.State.Status}}' "${CONTAINER}"`,
+		`"${PING_REPLY}" = "PONG"`,
+		`-e REDISCLI_AUTH=secret`,
+		`docker logs --tail 50 "${CONTAINER}"`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("redis restore script missing %q\n----\n%s", want, script)
+		}
+	}
+}
+
+// TestRedisReadinessCheck_Behaviour runs the readiness stanza against a
+// fake docker CLI so the exit codes are pinned, not just the text.
+func TestRedisReadinessCheck_Behaviour(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	cases := []struct {
+		name     string
+		state    string
+		ping     string
+		wantExit int
+	}{
+		{"ready redis passes", "running", "PONG", 0},
+		{"container that exited after start fails", "exited", "", 1},
+		{"crash-looping container fails", "restarting", "", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fake := "#!/usr/bin/env bash\n" +
+				"case \"$1\" in\n" +
+				"  inspect) echo \"" + tc.state + "\" ;;\n" +
+				"  exec) echo \"" + tc.ping + "\" ;;\n" +
+				"  logs) echo \"fake logs\" ;;\n" +
+				"esac\n"
+			if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			stanza := "set -euo pipefail\nCONTAINER=launch-db-redis\n" +
+				redisReadinessCheck(RestoreBackupConfig{Password: "secret"})
+			cmd := exec.Command("bash", "-c", stanza)
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			exit := 0
+			if err != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("run stanza: %v", err)
+				}
+				exit = exitErr.ExitCode()
+			}
+			if exit != tc.wantExit {
+				t.Errorf("exit = %d, want %d\n----\n%s", exit, tc.wantExit, out)
+			}
+		})
+	}
+}
+
+// TestRestoreBackupScript_Postgres_StopsOnError is a regression guard:
+// restoring a two-table PostgreSQL 18 dump into PostgreSQL 16 left one
+// table missing and still returned success, because psql continues past
+// failed statements and exits 0 by default.
+func TestRestoreBackupScript_Postgres_StopsOnError(t *testing.T) {
+	script := RestoreBackupScript(RestoreBackupConfig{
+		RunID:         "01HZ",
+		ContainerName: "launch-db-pg",
+		Engine:        dockertypes.DatabaseEnginePostgres,
+		Username:      "u",
+		Password:      "p",
+		Database:      "d",
+		Bucket:        "b",
+		ObjectKey:     "acme/2026-01-01/01HZ.sql.gz",
+		AccessKey:     "AK",
+		SecretKey:     "SK",
+	})
+	if !strings.Contains(script, "psql -v ON_ERROR_STOP=1 -X --single-transaction ") {
+		t.Errorf("postgres restore must run psql with ON_ERROR_STOP=1\n----\n%s", script)
+	}
+	if !strings.Contains(script, "set -euo pipefail") {
+		t.Errorf("restore script must keep pipefail so the psql exit code fails the pipeline")
 	}
 }
 
@@ -368,5 +483,37 @@ func TestPruneBackupObjectsScript_KeysAreLoggedViaMarkers(t *testing.T) {
 	}
 	if !strings.Contains(got, "::LAUNCH::prune_step::done") {
 		t.Errorf("prune script must emit done marker, got:\n%s", got)
+	}
+}
+
+func TestRestoreRedisChecksSnapshotBeforeStopping(t *testing.T) {
+	dir := t.TempDir()
+	script := RestoreBackupScript(RestoreBackupConfig{
+		ContainerName: "cache", Engine: dockertypes.DatabaseEngineRedis,
+	})
+	script = strings.ReplaceAll(script, "/var/lib/launch/restore", dir+"/restore")
+	for name, body := range map[string]string{
+		"launch-agent": `while [ "$1" != --dest ]; do shift; done
+printf 'bad snapshot' | gzip > "$2"`,
+		"docker": `echo "$*" >> "$CALLS"
+case "$1" in
+  inspect) echo sha256:fixture ;;
+  run) cat >/dev/null; exit 1 ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nset -eu\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := filepath.Join(dir, "calls")
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CALLS="+calls)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "target was not changed") || strings.Contains(string(out), "restore_step::done") {
+		t.Fatalf("bad snapshot should fail before ingestion: %v %s", err, out)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil || strings.Count(string(log), "\n") != 2 || !strings.Contains(string(log), "redis-check-rdb sha256:fixture /dev/stdin") {
+		t.Fatalf("expected only image inspection and validation: %v %s", err, log)
 	}
 }

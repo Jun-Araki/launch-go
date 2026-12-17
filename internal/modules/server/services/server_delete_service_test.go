@@ -3,6 +3,9 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -13,10 +16,15 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/kkz6/launch-go/internal/config"
+	"github.com/kkz6/launch-go/internal/modules/server/dto"
 	"github.com/kkz6/launch-go/internal/modules/server/jobs"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
+	"github.com/kkz6/launch-go/internal/modules/server/providers"
 	"github.com/kkz6/launch-go/internal/modules/server/repositories"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
+	"github.com/kkz6/launch-go/internal/pkg/dbtype"
+	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
+	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 	basemodels "github.com/kkz6/launch-go/internal/pkg/models"
 	"github.com/kkz6/launch-go/internal/pkg/queue"
 	"github.com/kkz6/launch-go/internal/pkg/service"
@@ -178,4 +186,105 @@ func TestAdminServerRemovalCascadesWithoutProviderDeletion(t *testing.T) {
 			require.Zero(t, count)
 		}
 	}
+}
+
+func TestDeletePendingCloudServerDuringQueueOutage(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("initial delivery queued %t", queued), func(t *testing.T) {
+			ctx := t.Context()
+			svc, redis, teamID := initialProvisionFixture(t)
+			account := models.ServerProvider{Provider: types.ProviderLinode, TeamID: &teamID, Connected: true, Credentials: `{"token":"test"}`}
+			require.NoError(t, svc.DB().Create(&account).Error)
+			if !queued {
+				redis.SetError("ERR unavailable")
+			}
+			noAgent := false
+			response, err := svc.CreateServer(ctx, teamID, "owner", &dto.CreateServerRequest{
+				Name: "Pending VM", Provider: string(account.Provider), Type: "docker", CredentialID: account.ID, InstallAgent: &noAgent,
+			})
+			require.NoError(t, err)
+			redis.SetError("ERR unavailable")
+			require.NoError(t, svc.DeleteServer(ctx, response.ID, teamID, "owner"))
+			require.ErrorIs(t, svc.DB().First(&models.Server{}, "id = ?", response.ID).Error, gorm.ErrRecordNotFound)
+			redis.SetError("")
+			require.NoError(t, jobs.ReconcileInitialProvisioning(ctx, svc.DB(), svc.Queue))
+			inspector := svc.Queue.Inspector()
+			if !queued {
+				queues, err := inspector.Queues()
+				require.NoError(t, err)
+				require.Empty(t, queues)
+				return
+			}
+
+			deliveries, err := inspector.ListPendingTasks(queue.QueueDefault)
+			require.NoError(t, err)
+			require.Len(t, deliveries, 1)
+			require.Equal(t, jobs.TypeCreateOnProvider, deliveries[0].Type)
+			var payload jobs.CreateOnProviderPayload
+			require.NoError(t, json.Unmarshal(deliveries[0].Payload, &payload))
+			require.Equal(t, response.ID, payload.ServerID)
+			calls := 0
+			previous := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = previous })
+			http.DefaultTransport = initialCloudTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, errors.New("unexpected provider request")
+			})
+			deps := jobs.NewJobDepsWithParams(svc.DB(), svc.Repos(), svc.Logger, nil, nil, providers.NewFactory(sshkey.NewGenerator()), svc.Queue)
+			job := jobs.CreateOnProviderJob{Deps: deps, Payload: payload}
+			require.NoError(t, job.Handle(ctx))
+			require.Zero(t, calls)
+			require.NoError(t, inspector.DeleteTask(queue.QueueDefault, deliveries[0].ID))
+			require.NoError(t, jobs.ReconcileInitialProvisioning(ctx, svc.DB(), svc.Queue))
+			deliveries, err = inspector.ListPendingTasks(queue.QueueDefault)
+			require.NoError(t, err)
+			require.Empty(t, deliveries)
+		})
+	}
+}
+
+func TestDeleteCloudServerRequiresProofCreationHasNotStarted(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider types.ServerProvider
+		status   types.ServerStatus
+		pending  bool
+		state    string
+		identity dbtype.JSONMap
+	}{
+		{"existing shared ID", types.ProviderLinode, types.ServerStatusNew, true, models.CloudCreateReady, dbtype.JSONMap{"provider_server_id": "42"}},
+		{"existing legacy ID", types.ProviderLinode, types.ServerStatusNew, true, models.CloudCreateReady, dbtype.JSONMap{"linode_id": 42}},
+		{"malformed ID", types.ProviderLinode, types.ServerStatusNew, true, models.CloudCreateReady, dbtype.JSONMap{"linode_id": nil}},
+		{"conflicting IDs", types.ProviderLinode, types.ServerStatusNew, true, models.CloudCreateReady, dbtype.JSONMap{"provider_server_id": "42", "linode_id": 43}},
+		{"legacy server", types.ProviderLinode, types.ServerStatusNew, false, "", nil},
+		{"already claimed", types.ProviderLinode, types.ServerStatusNew, false, models.CloudCreateReady, nil},
+		{"uncertain creation", types.ProviderLinode, types.ServerStatusNew, true, models.CloudCreatePending, nil},
+		{"unsupported provider", types.ProviderAWS, types.ServerStatusNew, true, models.CloudCreateReady, nil},
+		{"failed server", types.ProviderLinode, types.ServerStatusFailed, true, models.CloudCreateReady, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, db, server := serverDeleteFixture(t, tc.provider)
+			server.Status, server.InitialProvisionPending, server.CloudCreateState, server.ProviderData = tc.status, tc.pending, tc.state, tc.identity
+			require.NoError(t, db.Save(&server).Error)
+			require.ErrorIs(t, svc.DeleteServer(t.Context(), server.ID, server.TeamID, "owner"), ErrQueueNotConfigured)
+			var stored models.Server
+			require.NoError(t, db.First(&stored, "id = ?", server.ID).Error)
+			require.Equal(t, tc.status, stored.Status)
+		})
+	}
+}
+
+func TestDeleteUnclaimedCloudServerPreservesTeamAndWorkloadGuards(t *testing.T) {
+	svc, db, server := serverDeleteFixture(t, types.ProviderDigitalOcean)
+	server.Status, server.InitialProvisionPending, server.CloudCreateState = types.ServerStatusNew, true, models.CloudCreateReady
+	require.NoError(t, db.Save(&server).Error)
+	require.True(t, fiberutil.IsNotFound(svc.DeleteServer(t.Context(), server.ID, "other-team", "owner")))
+	require.NoError(t, db.Exec("INSERT INTO sites VALUES ('site', ?, NULL)", server.ID).Error)
+	require.ErrorContains(t, svc.DeleteServer(t.Context(), server.ID, server.TeamID, "owner"), "Remove every site")
+	require.NoError(t, db.Exec("DELETE FROM sites").Error)
+	require.NoError(t, db.Exec("INSERT INTO docker_projects VALUES ('project', ?, NULL)", server.ID).Error)
+	require.ErrorContains(t, svc.DeleteServer(t.Context(), server.ID, server.TeamID, "owner"), "Remove every project")
+	var stored models.Server
+	require.NoError(t, db.First(&stored, "id = ?", server.ID).Error)
+	require.True(t, stored.InitialProvisionPending)
 }

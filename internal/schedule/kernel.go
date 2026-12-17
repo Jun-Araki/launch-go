@@ -37,6 +37,7 @@ func GetScheduledTasks() []queue.ScheduledTask {
 		// └─────────────────────────────────────────────────────────────────┘
 
 		EveryMinute(serverjobs.NewPollServerRestartsTask, WithName("poll-server-restarts")),
+		EveryMinute(serverjobs.NewReconcileInitialProvisioningTask, WithName("reconcile-initial-provisioning")),
 
 		EveryMinute(serverjobs.NewPollSystemUpdatesTask,
 			WithName("poll-system-updates"),

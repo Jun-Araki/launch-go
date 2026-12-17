@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -24,14 +25,16 @@ type FailedDeploymentRow struct {
 	TaskExitCode *int                   `gorm:"column:task_exit_code"`
 }
 
+func (r *Registry) failedProvisions(ctx context.Context) *gorm.DB {
+	return r.db.WithContext(ctx).Model(&servermodels.Server{}).
+		Where("(status = ? OR (provision_error IS NOT NULL AND provision_error <> ''))", servertypes.ServerStatusFailed)
+}
+
 // FailedProvisions returns servers whose provisioning failed, newest first.
 // A provision failure is status='failed' OR a non-empty provision_error.
 func (r *Registry) FailedProvisions(ctx context.Context, limit int) ([]servermodels.Server, error) {
 	var servers []servermodels.Server
-	err := r.db.WithContext(ctx).
-		Model(&servermodels.Server{}).
-		Where("status = ? OR (provision_error IS NOT NULL AND provision_error <> '')",
-			servertypes.ServerStatusFailed).
+	err := r.failedProvisions(ctx).
 		Order("updated_at DESC").
 		Limit(limit).
 		Find(&servers).Error
@@ -51,6 +54,16 @@ func (r *Registry) FailedProvisions(ctx context.Context, limit int) ([]servermod
 // human Name can. The trailing space avoids matching "Uninstall …".
 var serviceOperationNamePatterns = []string{"Install %", "Update Launch Agent"}
 
+func (r *Registry) failedServiceInstalls(ctx context.Context) *gorm.DB {
+	return r.db.WithContext(ctx).
+		Model(&servermodels.Task{}).
+		Where("status IN ?", []string{
+			string(servertypes.TaskStatusFailed),
+			string(servertypes.TaskStatusTimeout),
+		}).
+		Where("name LIKE ? OR name = ?", serviceOperationNamePatterns[0], serviceOperationNamePatterns[1])
+}
+
 // FailedServiceInstalls returns failed/timed-out software-installation tasks
 // (PHP, MySQL, Caddy, Redis, …), newest first. The admin failures monitor only
 // surfaces these — not the full task feed — so the query restricts by the
@@ -58,13 +71,7 @@ var serviceOperationNamePatterns = []string{"Install %", "Update Launch Agent"}
 // on read.
 func (r *Registry) FailedServiceInstalls(ctx context.Context, limit int) ([]servermodels.Task, error) {
 	var tasks []servermodels.Task
-	err := r.db.WithContext(ctx).
-		Model(&servermodels.Task{}).
-		Where("status IN ?", []string{
-			string(servertypes.TaskStatusFailed),
-			string(servertypes.TaskStatusTimeout),
-		}).
-		Where("name LIKE ? OR name = ?", serviceOperationNamePatterns[0], serviceOperationNamePatterns[1]).
+	err := r.failedServiceInstalls(ctx).
 		Order("updated_at DESC").
 		Limit(limit).
 		Find(&tasks).Error
@@ -118,6 +125,23 @@ func (r *Registry) FailedDeploymentByID(ctx context.Context, id string) (*Failed
 	return &row, nil
 }
 
+func (r *Registry) failedDeployments(ctx context.Context) *gorm.DB {
+	return r.db.WithContext(ctx).Model(&sitemodels.Deployment{}).
+		Where("deployments.status = ?", sitetypes.DeploymentStatusFailed)
+}
+
+func (r *Registry) CountFailuresBetween(ctx context.Context, start, end time.Time) (int64, error) {
+	var total int64
+	for _, source := range []*gorm.DB{r.failedProvisions(ctx), r.failedDeployments(ctx), r.failedServiceInstalls(ctx)} {
+		var n int64
+		if err := source.Where("updated_at BETWEEN ? AND ?", start, end).Count(&n).Error; err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
 // FailedDeployments returns failed deployments joined to their task's error
 // output, newest first. The LEFT JOIN to tasks keeps this a single query (no
 // N+1) while still surfacing the underlying task exit code/output. The joined
@@ -126,11 +150,9 @@ func (r *Registry) FailedDeploymentByID(ctx context.Context, id string) (*Failed
 // Task model uses; no separate decrypt step is needed.
 func (r *Registry) FailedDeployments(ctx context.Context, limit int) ([]FailedDeploymentRow, error) {
 	var rows []FailedDeploymentRow
-	err := r.db.WithContext(ctx).
-		Model(&sitemodels.Deployment{}).
+	err := r.failedDeployments(ctx).
 		Select("deployments.*, tasks.output AS task_output, tasks.exit_code AS task_exit_code").
 		Joins("LEFT JOIN tasks ON tasks.id = deployments.task_id").
-		Where("deployments.status = ?", string(sitetypes.DeploymentStatusFailed)).
 		Order("deployments.updated_at DESC").
 		Limit(limit).
 		Find(&rows).Error

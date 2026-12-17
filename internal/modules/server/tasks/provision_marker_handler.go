@@ -23,6 +23,7 @@ type ProvisionMarkerHandler struct {
 	logger      *zerolog.Logger
 	serverID    string
 	teamID      string
+	attempt     int64
 
 	// Track the last progress to avoid duplicate updates
 	lastProgress int
@@ -30,11 +31,12 @@ type ProvisionMarkerHandler struct {
 
 // ProvisionMarkerHandlerConfig holds configuration for the marker handler
 type ProvisionMarkerHandlerConfig struct {
-	DB          *gorm.DB
-	Broadcaster broadcast.TeamBroadcaster
-	Logger      *zerolog.Logger
-	ServerID    string
-	TeamID      string
+	ProvisionAttempt int64
+	DB               *gorm.DB
+	Broadcaster      broadcast.TeamBroadcaster
+	Logger           *zerolog.Logger
+	ServerID         string
+	TeamID           string
 }
 
 // NewProvisionMarkerHandler creates a new marker handler for provisioning
@@ -45,6 +47,7 @@ func NewProvisionMarkerHandler(cfg ProvisionMarkerHandlerConfig) *ProvisionMarke
 		logger:      cfg.Logger,
 		serverID:    cfg.ServerID,
 		teamID:      cfg.TeamID,
+		attempt:     cfg.ProvisionAttempt,
 	}
 }
 
@@ -58,6 +61,16 @@ func (h *ProvisionMarkerHandler) OnMarker(ctx context.Context, taskID string, ma
 			Str("marker_type", marker.Type).
 			Str("marker_value", marker.Value).
 			Msg("ProvisionMarkerHandler: received marker")
+	}
+
+	if h.db != nil {
+		var superseded int64
+		h.db.WithContext(ctx).Model(&models.Server{}).
+			Where("id = ? AND (team_id <> ? OR provision_attempt <> ?)", h.serverID, h.teamID, h.attempt).
+			Count(&superseded)
+		if superseded != 0 {
+			return nil
+		}
 	}
 
 	switch marker.Type {
@@ -110,7 +123,7 @@ func (h *ProvisionMarkerHandler) handleDetectedOS(ctx context.Context, marker *m
 	if h.db != nil {
 		if err := h.db.WithContext(ctx).
 			Model(&models.Server{}).
-			Where("id = ?", h.serverID).
+			Where("id = ? AND team_id = ? AND provision_attempt = ?", h.serverID, h.teamID, h.attempt).
 			Updates(updates).Error; err != nil {
 			if h.logger != nil {
 				h.logger.Warn().Err(err).
@@ -176,7 +189,7 @@ func (h *ProvisionMarkerHandler) handleProgress(ctx context.Context, marker *mar
 	// Update server progress in database
 	if h.db != nil {
 		if err := h.db.Model(&models.Server{}).
-			Where("id = ?", h.serverID).
+			Where("id = ? AND team_id = ? AND provision_attempt = ?", h.serverID, h.teamID, h.attempt).
 			Update("progress", progress).Error; err != nil {
 			if h.logger != nil {
 				h.logger.Warn().Err(err).
@@ -219,7 +232,7 @@ func (h *ProvisionMarkerHandler) handleStepCompleted(ctx context.Context, marker
 		// Get current server to append to completed_provision_steps
 		var server models.Server
 		if err := h.db.Select("id", "completed_provision_steps").
-			Where("id = ?", h.serverID).
+			Where("id = ? AND team_id = ? AND provision_attempt = ?", h.serverID, h.teamID, h.attempt).
 			First(&server).Error; err != nil {
 			if h.logger != nil {
 				h.logger.Warn().Err(err).
@@ -238,7 +251,7 @@ func (h *ProvisionMarkerHandler) handleStepCompleted(ctx context.Context, marker
 			if !alreadyExists {
 				server.CompletedProvisionSteps = append(server.CompletedProvisionSteps, step)
 				if err := h.db.Model(&models.Server{}).
-					Where("id = ?", h.serverID).
+					Where("id = ? AND team_id = ? AND provision_attempt = ?", h.serverID, h.teamID, h.attempt).
 					Updates(map[string]interface{}{
 						"progress_step":             step,
 						"completed_provision_steps": server.CompletedProvisionSteps,
@@ -286,7 +299,8 @@ func (h *ProvisionMarkerHandler) handleSoftwareInstalled(ctx context.Context, ma
 	if h.db != nil {
 		// Update installed_services table
 		if err := h.db.Model(&models.InstalledService{}).
-			Where("server_id = ? AND software = ?", h.serverID, software).
+			Where("server_id = ? AND software = ? AND EXISTS (?)", h.serverID, software,
+				h.db.Model(&models.Server{}).Select("1").Where("id = ? AND team_id = ? AND provision_attempt = ?", h.serverID, h.teamID, h.attempt)).
 			Update("status", types.ServiceStatusInstalled).Error; err != nil {
 			if h.logger != nil {
 				h.logger.Warn().Err(err).

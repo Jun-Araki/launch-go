@@ -15,12 +15,15 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/kkz6/launch-go/internal/config"
 	serverconfig "github.com/kkz6/launch-go/internal/modules/server/config"
 	"github.com/kkz6/launch-go/internal/modules/server/dto"
 	"github.com/kkz6/launch-go/internal/modules/server/jobs"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
+	"github.com/kkz6/launch-go/internal/modules/server/providers"
+	"github.com/kkz6/launch-go/internal/modules/server/repositories"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
 	"github.com/kkz6/launch-go/internal/pkg/dbtype"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
@@ -28,6 +31,7 @@ import (
 	"github.com/kkz6/launch-go/internal/pkg/repository"
 	"github.com/kkz6/launch-go/internal/pkg/security"
 	"github.com/kkz6/launch-go/internal/pkg/signedurl"
+	"github.com/kkz6/launch-go/internal/pkg/util"
 )
 
 // ListServers returns all servers for a team. Signature matches IndexFunc.
@@ -168,6 +172,8 @@ func (s *Service) buildAndDispatchServer(ctx context.Context, teamID, userID str
 		Type:                &serverTypeStr,
 		OperatingSystem:     &osStr,
 		Status:              initialStatus,
+		Progress:            15,
+		ProgressStep:        strPtr("installing updates"),
 		SSHPort:             &defaultSSHPort,
 		Username:            &defaultUsername,
 		Password:            dbtype.EncryptedString(password),
@@ -198,93 +204,93 @@ func (s *Service) buildAndDispatchServer(ctx context.Context, teamID, userID str
 	// Set provider data for cloud servers
 	if provider != types.ProviderCustom {
 		server.ServerProviderID = &req.CredentialID
+		server.CloudCreateState = models.CloudCreateReady
+		server.InitialProvisionPending = true
 		server.ProviderData = map[string]interface{}{
 			"region": req.Region,
 			"plan":   req.Size,
 		}
 	}
 
-	if contaboInstanceKey != nil {
-		created, err := s.repos.Server().CreateContaboImport(ctx, server)
-		if err != nil {
-			return nil, fmt.Errorf("failed to import Contabo VPS: %w", err)
-		}
-		if !created {
-			return nil, fiberutil.Conflict("This Contabo VPS is already imported into this team")
-		}
-	} else if err := s.repos.Server().Create(ctx, server); err != nil {
-		return nil, fmt.Errorf("failed to create server: %w", err)
-	}
-
-	// Create services based on server type (like Laravel's createServices)
-	if err := s.createServicesForServer(ctx, server, req); err != nil {
-		s.LogError(err, "Failed to create services for server", "server_id", server.ID)
-	}
-
-	// Create default firewall rules (SSH, HTTP, HTTPS)
-	if err := s.CreateDefaultFirewallRules(ctx, server.ID, server.GetSSHPort()); err != nil {
-		s.LogError(err, "Failed to create default firewall rules", "server_id", server.ID)
-	}
-
-	// Update progress to 15% (matches Laravel's flow)
-	if err := s.repos.Server().UpdateProgress(ctx, server.ID, 15, "installing updates"); err != nil {
-		s.LogError(err, "Failed to update server progress", "server_id", server.ID)
-	}
-
-	// Attach SSH keys to server
-	if len(req.SSHKeyIDs) > 0 {
-		for _, keyID := range req.SSHKeyIDs {
-			if err := s.repos.SSHKey().AttachToServer(ctx, server.ID, keyID); err != nil {
-				s.LogError(err, "Failed to attach SSH key to server", "server_id", server.ID, "key_id", keyID)
-			}
-		}
+	services := initialServerServices(ctx, serverType, req)
+	if err := s.saveNewServer(ctx, server, services, req.SSHKeyIDs); err != nil {
+		return nil, err
 	}
 
 	activity.RecordCreated(ctx, userID, server, "Server was created")
-
-	// Custom servers don't dispatch any job here — the user must paste the
-	// provision script into their box to start provisioning.
-	// Cloud servers need the VM created on the provider first;
-	// WaitForServerToConnect then auto-polls and dispatches provisioning.
-	if provider != types.ProviderCustom {
-		if err := s.dispatchCreateOnProviderJob(server, req.CredentialID, req.SSHKeyIDs); err != nil {
-			s.LogError(err, "Failed to dispatch create on provider job", "server_id", server.ID)
+	if server.InitialProvisionPending {
+		if err := jobs.DispatchInitialProvision(ctx, s.DB(), s.Queue, server.ID); err != nil {
+			s.LogError(err, "Initial provisioning pending", "server_id", server.ID)
 		}
 	}
-
 	return server, nil
+}
+
+func (s *Service) saveNewServer(ctx context.Context, server *models.Server, services []models.InstalledService, sshKeyIDs []string) error {
+	return s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repos := repositories.NewRegistry(tx)
+		if server.ContaboInstanceKey != nil {
+			created, err := repos.Server().CreateContaboImport(ctx, server)
+			if err != nil {
+				return fmt.Errorf("import Contabo VPS: %w", err)
+			}
+			if !created {
+				return fiberutil.Conflict("This Contabo VPS is already imported into this team")
+			}
+		} else if err := repos.Server().Create(ctx, server); err != nil {
+			return fmt.Errorf("create server: %w", err)
+		}
+		for i := range services {
+			services[i].ServerID = server.ID
+			if err := repos.Service().Create(ctx, &services[i]); err != nil {
+				return fmt.Errorf("save selected software %s: %w", services[i].Software, err)
+			}
+		}
+		if err := createDefaultFirewallRules(ctx, repos.FirewallRule(), server.ID, server.GetSSHPort()); err != nil {
+			return fmt.Errorf("save default firewall rules: %w", err)
+		}
+		for _, keyID := range util.Unique(sshKeyIDs) {
+			key, err := repos.SSHKey().FindByID(ctx, keyID)
+			if err != nil {
+				return err
+			}
+			if key.TeamID != server.TeamID {
+				return fiberutil.NotFound()
+			}
+			if err := repos.SSHKey().AttachToServer(ctx, server.ID, keyID); err != nil {
+				return fmt.Errorf("attach selected SSH key: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // UpdateServer updates a server and returns the response DTO. Signature
 // matches UpdateFunc.
 func (s *Service) UpdateServer(ctx context.Context, id, teamID, userID string, req *dto.UpdateServerRequest) (dto.ServerResponse, error) {
-	_ = userID
-	server, err := s.repos.Server().FindByIDAndTeam(ctx, id, teamID)
-	if err != nil {
+	fields := make(map[string]any)
+	if req.Name != nil {
+		fields["name"] = *req.Name
+	}
+	if req.Description != nil {
+		fields["description"] = *req.Description
+	}
+	if req.MonitoringEnabled != nil {
+		fields["monitoring_enabled"] = *req.MonitoringEnabled
+	}
+	if req.AutoUpdate != nil {
+		fields["auto_update"] = *req.AutoUpdate
+	}
+	if req.SSHPort != nil {
+		fields["ssh_port"] = *req.SSHPort
+	}
+
+	if err := s.DB().WithContext(ctx).Model(&models.Server{}).
+		Where("id = ? AND team_id = ?", id, teamID).Updates(fields).Error; err != nil {
 		return dto.ServerResponse{}, err
 	}
-
-	if req.Name != nil {
-		server.Name = *req.Name
-	}
-
-	if req.Description != nil {
-		server.Description = req.Description
-	}
-
-	if req.MonitoringEnabled != nil {
-		server.MonitoringEnabled = *req.MonitoringEnabled
-	}
-
-	if req.AutoUpdate != nil {
-		server.AutoUpdate = *req.AutoUpdate
-	}
-
-	if req.SSHPort != nil {
-		server.SSHPort = req.SSHPort
-	}
-
-	if err := s.repos.Server().Update(ctx, server); err != nil {
+	server, err := s.repos.Server().FindByIDAndTeam(ctx, id, teamID)
+	if err != nil {
 		return dto.ServerResponse{}, err
 	}
 
@@ -589,192 +595,58 @@ func (s *Service) broadcastServerUpdate(server *models.Server) {
 	s.BroadcastToTeam(server.TeamID, "server.updated", dto.ToServerResponse(server))
 }
 
-func (s *Service) dispatchCreateOnProviderJob(server *models.Server, serverProviderID string, sshKeyIDs []string) error {
-	return s.MustDispatchWithOptions(func() (*asynq.Task, error) {
-		return jobs.NewCreateOnProviderTask(server.ID, server.TeamID, serverProviderID, nil, sshKeyIDs)
-	})
-}
-
 func (s *Service) dispatchDeleteJob(server *models.Server, userID string) error {
 	return s.MustDispatch(func() (*asynq.Task, error) {
 		return jobs.NewDeleteServerTask(server.ID, server.TeamID, &userID, server.Status)
 	})
 }
 
-// createServicesForServer creates the initial services for a server based on its type and configuration.
-// This mirrors Laravel's ServerType::createServices() method.
-func (s *Service) createServicesForServer(ctx context.Context, server *models.Server, req *dto.CreateServerRequest) error {
-	serverType, _ := types.ParseServerType(req.Type)
+func initialServerServices(ctx context.Context, serverType types.ServerType, req *dto.CreateServerRequest) []models.InstalledService {
+	var services []models.InstalledService
+	add := func(software types.Software, isDefault bool) {
+		version := software.GetVersion()
+		if software == types.SoftwareLaunchAgent {
+			if latest := latestAgentVersion(ctx); latest != "" {
+				version = latest
+			}
+		}
+		services = append(services, models.InstalledService{
+			Type: software.GetServiceType(), Name: software.Label(), Version: version,
+			Status: types.ServiceStatusPending, Software: software.String(), IsDefault: isDefault,
+		})
+	}
 
 	switch serverType {
-	case types.ServerTypeDatabase:
-		return s.createDatabaseServerServices(ctx, server, req)
-	case types.ServerTypeLoadBalancer:
-		return s.createLoadBalancerServerServices(ctx, server, req)
 	case types.ServerTypeDocker:
-		return s.createDockerServerServices(ctx, server, req)
-	default:
-		// Default to PHP server type
-		return s.createPhpServerServices(ctx, server, req)
-	}
-}
-
-// createPhpServerServices creates services for a PHP server type (matches Laravel PhpServerType::createServices)
-func (s *Service) createPhpServerServices(ctx context.Context, server *models.Server, req *dto.CreateServerRequest) error {
-	// Base services for PHP server: Supervisor, Caddy (NO Redis by default)
-	// Composer is only added if PHP is being installed
-	baseSoftware := []types.Software{
-		types.SoftwareSupervisor,
-		types.SoftwareCaddy2,
-	}
-
-	for _, sw := range baseSoftware {
-		if err := s.createService(ctx, server.ID, sw, false); err != nil {
-			return fmt.Errorf("failed to create service %s: %w", sw, err)
+		add(types.SoftwareDocker, true)
+		add(types.SoftwareTraefik, true)
+	case types.ServerTypeLoadBalancer:
+		add(types.SoftwareCaddy2LB, false)
+	case types.ServerTypePhp, types.ServerTypeDatabase:
+		if serverType == types.ServerTypePhp {
+			add(types.SoftwareSupervisor, false)
+			add(types.SoftwareCaddy2, false)
+		}
+		if req.DatabaseType != "none" {
+			add(softwareOrDefault(req.DatabaseType, types.SoftwareMySQL80), false)
+		}
+		if serverType == types.ServerTypePhp && req.PHPVersion != "none" {
+			add(softwareOrDefault(req.PHPVersion, types.SoftwarePhp83), true)
+			add(types.SoftwareComposer2, false)
 		}
 	}
-
-	// Add database if not "none"
-	if req.DatabaseType != "none" {
-		var dbSoftware types.Software
-		if req.DatabaseType != "" {
-			var err error
-			dbSoftware, err = types.ParseSoftware(req.DatabaseType)
-			if err != nil {
-				dbSoftware = types.SoftwareMySQL80
-			}
-		} else {
-			// Default to MySQL 8.0 if not specified
-			dbSoftware = types.SoftwareMySQL80
-		}
-		if err := s.createService(ctx, server.ID, dbSoftware, false); err != nil {
-			return fmt.Errorf("failed to create database service: %w", err)
-		}
-	}
-
-	// Add PHP and Composer if PHP is not "none"
-	// Composer requires PHP, so they're installed together
-	if req.PHPVersion != "none" {
-		var phpSoftware types.Software
-		if req.PHPVersion != "" {
-			var err error
-			phpSoftware, err = types.ParseSoftware(req.PHPVersion)
-			if err != nil {
-				phpSoftware = types.SoftwarePhp83
-			}
-		} else {
-			// Default to PHP 8.3 if not specified
-			phpSoftware = types.SoftwarePhp83
-		}
-		if err := s.createService(ctx, server.ID, phpSoftware, true); err != nil {
-			return fmt.Errorf("failed to create PHP service: %w", err)
-		}
-
-		// Add Composer (requires PHP)
-		if err := s.createService(ctx, server.ID, types.SoftwareComposer2, false); err != nil {
-			return fmt.Errorf("failed to create Composer service: %w", err)
-		}
-	}
-
-	// Add Launch Agent if install_agent is not explicitly false
 	if req.InstallAgent == nil || *req.InstallAgent {
-		if err := s.createService(ctx, server.ID, types.SoftwareLaunchAgent, false); err != nil {
-			return fmt.Errorf("failed to create Launch Agent service: %w", err)
-		}
+		add(types.SoftwareLaunchAgent, false)
 	}
-
-	return nil
+	return services
 }
 
-// createDatabaseServerServices creates services for a Database server type (matches Laravel DatabaseServerType::createServices)
-func (s *Service) createDatabaseServerServices(ctx context.Context, server *models.Server, req *dto.CreateServerRequest) error {
-	// Add database if not "none"
-	if req.DatabaseType != "none" {
-		var dbSoftware types.Software
-		if req.DatabaseType != "" {
-			var err error
-			dbSoftware, err = types.ParseSoftware(req.DatabaseType)
-			if err != nil {
-				dbSoftware = types.SoftwareMySQL80
-			}
-		} else {
-			dbSoftware = types.SoftwareMySQL80
-		}
-		if err := s.createService(ctx, server.ID, dbSoftware, false); err != nil {
-			return fmt.Errorf("failed to create database service: %w", err)
-		}
+func softwareOrDefault(value string, fallback types.Software) types.Software {
+	software, err := types.ParseSoftware(value)
+	if err != nil {
+		return fallback
 	}
-
-	// Add Launch Agent if install_agent is not explicitly false
-	if req.InstallAgent == nil || *req.InstallAgent {
-		if err := s.createService(ctx, server.ID, types.SoftwareLaunchAgent, false); err != nil {
-			return fmt.Errorf("failed to create Launch Agent service: %w", err)
-		}
-	}
-
-	return nil
-}
-
-// createDockerServerServices creates services for a Docker server type.
-// Records Docker + Traefik as installed services so the UI surfaces them
-// under Services. They are marked Running by the ProvisionDockerServer callback.
-func (s *Service) createDockerServerServices(ctx context.Context, server *models.Server, req *dto.CreateServerRequest) error {
-	if err := s.createService(ctx, server.ID, types.SoftwareDocker, true); err != nil {
-		return fmt.Errorf("failed to create Docker service: %w", err)
-	}
-	if err := s.createService(ctx, server.ID, types.SoftwareTraefik, true); err != nil {
-		return fmt.Errorf("failed to create Traefik service: %w", err)
-	}
-
-	if req.InstallAgent == nil || *req.InstallAgent {
-		if err := s.createService(ctx, server.ID, types.SoftwareLaunchAgent, false); err != nil {
-			return fmt.Errorf("failed to create Launch Agent service: %w", err)
-		}
-	}
-
-	return nil
-}
-
-// createLoadBalancerServerServices creates services for a Load Balancer server type
-func (s *Service) createLoadBalancerServerServices(ctx context.Context, server *models.Server, req *dto.CreateServerRequest) error {
-	// Load balancer only needs Caddy configured for reverse proxy
-	if err := s.createService(ctx, server.ID, types.SoftwareCaddy2LB, false); err != nil {
-		return fmt.Errorf("failed to create Caddy LB service: %w", err)
-	}
-
-	// Add Launch Agent if not explicitly disabled
-	if req.InstallAgent == nil || *req.InstallAgent {
-		if err := s.createService(ctx, server.ID, types.SoftwareLaunchAgent, false); err != nil {
-			return fmt.Errorf("failed to create Launch Agent service: %w", err)
-		}
-	}
-
-	return nil
-}
-
-// createService creates a single service record for a server
-func (s *Service) createService(ctx context.Context, serverID string, software types.Software, isDefault bool) error {
-	version := software.GetVersion()
-	// The launch-agent installer always pulls the latest published release,
-	// so seed the row with that real version (e.g. "0.8.0") instead of the
-	// "latest" placeholder — otherwise the UI shows "vlatest" right after
-	// provisioning, until a live `launch-agent --version` probe corrects it.
-	if software == types.SoftwareLaunchAgent {
-		if v := latestAgentVersion(ctx); v != "" {
-			version = v
-		}
-	}
-	service := &models.InstalledService{
-		Type:      software.GetServiceType(),
-		Name:      software.Label(),
-		Version:   version,
-		Status:    types.ServiceStatusPending,
-		Software:  software.String(),
-		IsDefault: isDefault,
-	}
-	service.ServerID = serverID
-
-	return s.repos.Service().Create(ctx, service)
+	return software
 }
 
 // GenerateSSHKeyPair generates an RSA SSH key pair
@@ -933,78 +805,97 @@ fi
 	return script + fmt.Sprintf("printf 'Launch management key authorized. Check status: %%s\\n' '%s'\n", statusURL)
 }
 
-// RetryProvision re-runs a failed server's pipeline from wherever it died.
-// Two distinct failure points to handle:
-//
-//   - Create-on-provider failed: there's no droplet/instance on the cloud
-//     side, and the server never SSH-connected. Re-dispatch CreateOnProvider
-//     so a fresh upstream resource gets created.
-//   - Provisioning failed: the droplet exists, SSH succeeded, but one of the
-//     provision steps blew up. Re-dispatch ProvisionServer.
-//
-// Picking the right branch is what makes the UI "Try again" button do the
-// expected thing — previously we always tried to provision and bailed with
-// "server has not connected successfully" on the more common case.
-//
-// Signature matches ActionFunc.
 func (s *Service) RetryProvision(ctx context.Context, serverID, teamID, userID string) error {
-	_ = userID
-	server, err := s.repos.Server().FindByIDAndTeam(ctx, serverID, teamID)
+	var server models.Server
+	var queued bool
+	var recoveryError error
+	err := s.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND team_id = ?", serverID, teamID).First(&server).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fiberutil.NotFound()
+			}
+			return err
+		}
+		if server.ArchivedAt != nil || (server.Status != types.ServerStatusFailed && server.Status != types.ServerStatusStarting) {
+			return fiberutil.Conflict("Provisioning can only be retried on a failed or stalled server.")
+		}
+		if !s.HasQueue() {
+			return ErrQueueNotConfigured
+		}
+		if server.Status == types.ServerStatusStarting {
+			live, err := jobs.ProvisionAttemptHasWork(s.Queue.Inspector(), server.ID, server.ProvisionAttempt)
+			if err != nil || live {
+				return err
+			}
+		}
+		if recoveryError = validateProvisionRetry(&server); recoveryError != nil {
+			if server.Status == types.ServerStatusStarting {
+				return tx.Model(&server).Updates(map[string]any{
+					"status": types.ServerStatusFailed, "provision_error": recoveryError.Error(),
+				}).Error
+			}
+			return recoveryError
+		}
+
+		attempt := max(server.ProvisionAttempt+1, time.Now().UnixMicro())
+		task, err := provisionRetryTask(ctx, tx, &server, userID, attempt)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&server).Updates(map[string]any{
+			"provision_attempt": attempt,
+			"status":            types.ServerStatusStarting,
+			"provision_error":   nil,
+			"progress":          0,
+		}).Error; err != nil {
+			return fmt.Errorf("claim provisioning retry: %w", err)
+		}
+		if _, err := s.Queue.EnqueueContext(ctx, task); err != nil {
+			return fmt.Errorf("enqueue provisioning retry: %w", err)
+		}
+		queued = true
+		return nil
+	})
 	if err != nil {
 		return err
 	}
+	if queued {
+		activity.RecordEvent(ctx, "provision_retry", userID, &server, "Server provisioning was retried")
+	}
+	return recoveryError
+}
 
-	if server.Status != types.ServerStatusFailed {
-		return errors.New("server is not in failed state")
+func validateProvisionRetry(server *models.Server) error {
+	if server.Provider == types.ProviderCustom {
+		return nil
 	}
 
-	// Clear the previous failure reason so the UI no longer shows it once the
-	// new attempt starts. Best-effort — if it fails we still proceed.
-	if err := s.repos.Server().UpdateFields(ctx, serverID, map[string]any{
-		"status":          types.ServerStatusStarting,
-		"provision_error": nil,
-		"progress":        0,
-	}); err != nil {
-		s.LogError(err, "Failed to reset server state before retry", "server_id", serverID)
+	instanceID, err := providers.ProvisionInstanceID(server)
+	if err != nil || server.CloudCreateState == models.CloudCreatePending ||
+		(server.CloudCreateState != models.CloudCreateReady && instanceID == "") {
+		return fiberutil.Conflict(providers.UnconfirmedCreateMessage)
 	}
+	if server.ServerProviderID == nil || *server.ServerProviderID == "" {
+		return fiberutil.Validation("This server needs its cloud provider connection before provisioning can resume.")
+	}
+	return nil
+}
 
-	// Gather SSH key IDs once — both job types accept them.
-	sshKeys, err := s.repos.SSHKey().FindByServer(ctx, serverID)
+func provisionRetryTask(ctx context.Context, tx *gorm.DB, server *models.Server, userID string, attempt int64) (*asynq.Task, error) {
+	sshKeys, err := repositories.NewSSHKeyRepository(tx).FindByServer(ctx, server.ID)
 	if err != nil {
-		s.LogError(err, "Failed to get SSH keys for retry", "server_id", serverID)
+		return nil, fmt.Errorf("load SSH keys for provisioning retry: %w", err)
 	}
-	var sshKeyIDs []string
+	sshKeyIDs := make([]string, 0, len(sshKeys))
 	for _, key := range sshKeys {
 		sshKeyIDs = append(sshKeyIDs, key.ID)
 	}
 
-	// Pick the right branch.
-	// A cloud-provider-backed server that hasn't connected needs the cloud
-	// resource (re)created first. Custom servers don't have a provider id, so
-	// they fall through to the provision-only retry.
-	needsCloudCreate := !server.Connected && server.ServerProviderID != nil && *server.ServerProviderID != ""
-
-	if needsCloudCreate {
-		task, err := jobs.NewCreateOnProviderTask(serverID, teamID, *server.ServerProviderID, nil, sshKeyIDs)
-		if err != nil {
-			return fmt.Errorf("failed to create cloud-provider task: %w", err)
-		}
-		if err := s.EnqueueTask(task); err != nil {
-			return fmt.Errorf("failed to enqueue cloud-provider task: %w", err)
-		}
-		activity.RecordEvent(ctx, "provision_retry", "", server, "Cloud provider create was retried")
-		return nil
+	if server.Provider == types.ProviderCustom {
+		return jobs.NewProvisionServerTask(server.ID, server.TeamID, &userID, sshKeyIDs, attempt)
 	}
-
-	task, err := jobs.NewProvisionServerTask(serverID, teamID, nil, sshKeyIDs)
-	if err != nil {
-		return fmt.Errorf("failed to create provision task: %w", err)
-	}
-	if err := s.EnqueueTask(task); err != nil {
-		return fmt.Errorf("failed to enqueue provision task: %w", err)
-	}
-	activity.RecordEvent(ctx, "provision_retry", "", server, "Server provisioning was retried")
-	return nil
+	return jobs.NewCreateOnProviderTask(server.ID, server.TeamID, *server.ServerProviderID, &userID, sshKeyIDs, attempt)
 }
 
 // BackfillDetectedOS enqueues a job that SSHes into the server, parses

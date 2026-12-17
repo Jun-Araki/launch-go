@@ -2,12 +2,10 @@ package repositories
 
 import (
 	"context"
-	"errors"
 
 	"gorm.io/gorm"
 
 	"github.com/kkz6/launch-go/internal/modules/dns/models"
-	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"github.com/kkz6/launch-go/internal/pkg/repository"
 )
 
@@ -26,16 +24,9 @@ func NewDNSRecordRepository(db *gorm.DB) *DNSRecordRepository {
 
 // FindByIDAndDomain finds a DNS record by ID scoped to a domain.
 func (r *DNSRecordRepository) FindByIDAndDomain(ctx context.Context, id, domainID string) (*models.DNSRecord, error) {
-	var record models.DNSRecord
-	err := r.DB.WithContext(ctx).
-		First(&record, "id = ? AND domain_id = ?", id, domainID).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, err
-	}
-	return &record, nil
+	return repository.FindOne[models.DNSRecord](ctx,
+		r.DB.Where("id = ? AND domain_id = ?", id, domainID),
+	)
 }
 
 // FindByDomain finds all DNS records for a domain ordered by type, name.

@@ -2,8 +2,10 @@ package dto
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
@@ -93,4 +95,38 @@ func TestBuildProvisionStatus_ServiceCurrentOnlyAfterConnectingDone(t *testing.T
 		"only one step current; second pending service must remain pending")
 	assert.NotNil(t, resp.CurrentStep)
 	assert.Equal(t, "docker", resp.CurrentStep.Name)
+}
+
+func TestPendingInitialProvisionStatus(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		status   types.ServerStatus
+		pending  bool
+		archived *time.Time
+		waiting  bool
+	}{
+		{"waiting for first worker", types.ServerStatusNew, true, nil, true},
+		{"worker started", types.ServerStatusStarting, false, nil, false},
+		{"old server", types.ServerStatusNew, false, nil, false},
+		{"archived", types.ServerStatusNew, true, &now, false},
+		{"custom SSH onboarding", types.ServerStatusAwaitingConnection, false, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := models.Server{Status: tc.status, InitialProvisionPending: tc.pending, Progress: 15, ProgressStep: ptrString("installing updates"), ArchivedAt: tc.archived}
+			response := ToServerResponse(&server)
+			status := BuildProvisionStatus(&server, nil)
+			if tc.waiting {
+				require.Nil(t, response.Progress)
+				require.Equal(t, waitingForProvisioning, *response.ProgressStep)
+				require.NotNil(t, status.CurrentStep)
+				require.Equal(t, "waiting_for_provisioning", status.CurrentStep.Name)
+				require.Equal(t, 1, countCurrent(status))
+				return
+			}
+			require.Equal(t, &server.Progress, response.Progress)
+			require.Equal(t, server.ProgressStep, response.ProgressStep)
+			require.Equal(t, "connecting_server", status.Steps[0].Name)
+		})
+	}
 }

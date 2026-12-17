@@ -63,6 +63,7 @@ func (h *Handler) GetProvisionStatus(c *fiber.Ctx) error {
 }
 
 var provisionStepNames = map[string]struct{}{
+	"waiting_for_provisioning":   {},
 	"connecting_server":          {},
 	"detect_os":                  {},
 	"configure_firewall":         {},

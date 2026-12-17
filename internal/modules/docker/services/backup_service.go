@@ -369,6 +369,15 @@ func (s *BackupService) resolveRestoreTarget(
 			source.Engine, target.Engine,
 		))
 	}
+	// Snapshots come from the source database, so its version describes
+	// their format. Reject an older target here, before the restore task
+	// touches it: an older engine cannot read a newer snapshot.
+	if !dockertypes.RestoreVersionCompatible(source.EngineVersion, target.EngineVersion) {
+		return nil, nil, fiberutil.BadRequest(fmt.Sprintf(
+			"Cannot restore a %s %s backup into a %s %s database; the target must run the same or a newer version",
+			source.Engine, source.EngineVersion, target.Engine, target.EngineVersion,
+		))
+	}
 
 	targetProject, err := s.Repos().Project().FindByIDAndTeamServer(
 		ctx, target.ProjectID, teamID, serverID,

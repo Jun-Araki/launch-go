@@ -143,8 +143,13 @@ fi
 		// age gets its own wall-clock limit on top of the task's: a hung
 		// encryption should fail with a message that names it, not run
 		// until the whole task is killed.
+		//
+		// --foreground matters: without it timeout moves itself and age
+		// into a new process group, and the signal that ends the task on
+		// its own limit (sent to the task's group) no longer reaches age,
+		// which then keeps running after the task is reported as timed out.
 		fmt.Fprintf(&b,
-			"if ! timeout %ds age --encrypt --recipient %s --output \"${ENCRYPTED_FILE}\" \"${TMP_FILE}\"; then\n",
+			"if ! timeout --foreground %ds age --encrypt --recipient %s --output \"${ENCRYPTED_FILE}\" \"${TMP_FILE}\"; then\n",
 			backupEncryptTimeoutSeconds, shellEscapeArg(cfg.EncryptionPublicKey))
 		fmt.Fprintf(&b,
 			"  echo \"encryption failed or did not finish within %d seconds — nothing was uploaded\" >&2\n",

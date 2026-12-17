@@ -76,8 +76,11 @@ func TestRunBackupScript_EncryptionHasItsOwnTimeLimit(t *testing.T) {
 	// step, and must leave the script before the upload.
 	script := RunBackupScript(encryptedBackupConfig())
 
-	if !strings.Contains(script, `if ! timeout 900s age --encrypt`) {
-		t.Errorf("age must run under its own timeout\n----\n%s", script)
+	// --foreground keeps age in the task's process group. Without it, the
+	// task being killed on its own limit leaves age running: seen when the
+	// generated script was run under `timeout` with an age that hangs.
+	if !strings.Contains(script, `if ! timeout --foreground 900s age --encrypt`) {
+		t.Errorf("age must run under its own timeout, in the task's process group\n----\n%s", script)
 	}
 	if backupEncryptTimeoutSeconds >= 3600 {
 		t.Errorf("the age limit (%ds) must be shorter than the task's 3600s", backupEncryptTimeoutSeconds)

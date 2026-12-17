@@ -219,6 +219,59 @@ func TestDeployComposeRecordsFailureAfterJobDeadline(t *testing.T) {
 	})
 }
 
+func TestDeployInFlightStopsTrustingBuildingPastTheJobTimeout(t *testing.T) {
+	now := time.Now().UTC()
+	at := func(age time.Duration) *time.Time {
+		updatedAt := now.Add(-age)
+		return &updatedAt
+	}
+
+	require.True(t, DeployInFlight(dockertypes.ApplicationStatusBuilding, at(time.Minute), now))
+	require.True(t, DeployInFlight(dockertypes.ApplicationStatusBuilding, at(deployJobTimeout), now),
+		"a job at its deadline may still be recording the failure")
+	require.False(t, DeployInFlight(dockertypes.ApplicationStatusBuilding, at(deployStaleAfter), now))
+	require.True(t, DeployInFlight(dockertypes.ApplicationStatusBuilding, nil, now),
+		"without a timestamp there is nothing to judge staleness by")
+	require.False(t, DeployInFlight(dockertypes.ApplicationStatusRunning, at(time.Minute), now))
+	require.False(t, DeployInFlight(dockertypes.ApplicationStatusFailed, at(time.Minute), now))
+}
+
+// DeployInFlight measures from the workload row's updated_at. That only works
+// if the job's own write of "building" moves it; a workload last edited days
+// ago would otherwise look stranded the moment its deploy starts.
+func TestMarkingAWorkloadBuildingRestartsTheStalenessClock(t *testing.T) {
+	longAgo := time.Now().UTC().Add(-72 * time.Hour)
+	building := map[string]any{"status": dockertypes.ApplicationStatusBuilding}
+
+	t.Run("application", func(t *testing.T) {
+		fixture := newDeployDeadlineFixture(t, "application", "application-01")
+		app := &dockermodels.Application{ProjectID: "project-01", Name: "api", SourceType: dockertypes.SourceTypeImage}
+		app.ID = "application-01"
+		app.UpdatedAt = &longAgo
+		require.NoError(t, fixture.db.Create(app).Error)
+
+		require.NoError(t, fixture.deps.Repos.Application().UpdateFields(context.Background(), app.ID, building))
+
+		var stored dockermodels.Application
+		require.NoError(t, fixture.db.First(&stored, "id = ?", app.ID).Error)
+		require.True(t, DeployInFlight(stored.Status, stored.UpdatedAt, time.Now().UTC()))
+	})
+
+	t.Run("compose", func(t *testing.T) {
+		fixture := newDeployDeadlineFixture(t, "compose", "compose-01")
+		compose := &dockermodels.Compose{ProjectID: "project-01", Name: "stack", ComposeSourceType: "raw_yaml"}
+		compose.ID = "compose-01"
+		compose.UpdatedAt = &longAgo
+		require.NoError(t, fixture.db.Create(compose).Error)
+
+		require.NoError(t, fixture.deps.Repos.Compose().UpdateFields(context.Background(), compose.ID, building))
+
+		var stored dockermodels.Compose
+		require.NoError(t, fixture.db.First(&stored, "id = ?", compose.ID).Error)
+		require.True(t, DeployInFlight(stored.Status, stored.UpdatedAt, time.Now().UTC()))
+	})
+}
+
 // The queue job must outlast the task it runs. With no timeout on the queued
 // task asynq applies 30 minutes, the same as the deploy task, and cancels a
 // build the task would still have allowed.

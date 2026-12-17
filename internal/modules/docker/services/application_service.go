@@ -740,7 +740,7 @@ func (s *ApplicationService) Deploy(
 	// flight. The deduplication key on the asynq task is the deployment
 	// ID, but the user-facing 409 here gives a clearer error than asynq's
 	// silent dedupe would.
-	if app.Status == dockertypes.ApplicationStatusBuilding {
+	if jobs.DeployInFlight(app.Status, app.UpdatedAt, time.Now().UTC()) {
 		return nil, fiberutil.Conflict("A deployment is already in progress for this application")
 	}
 

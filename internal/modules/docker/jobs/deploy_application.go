@@ -37,6 +37,28 @@ const deployJobTimeout = 35 * time.Minute
 // after the job's deadline has passed.
 const deployFailurePersistTimeout = 15 * time.Second
 
+// deployStaleAfter is how long a workload's "building" status is trusted. The
+// job sets "building" when it starts and cannot run longer than
+// deployJobTimeout, so past that plus a margin no job is behind the status any
+// more: the worker was killed mid-deploy, or the row predates failures being
+// recorded after the deadline.
+const deployStaleAfter = deployJobTimeout + 5*time.Minute
+
+// DeployInFlight reports whether a deploy job can still be running for a
+// workload with this status. The Deploy and Reload endpoints refuse a second
+// run only while it holds, so a workload stranded on "building" frees itself
+// instead of refusing every deploy from then on. updatedAt is the workload
+// row's, which the job touches when it sets "building".
+func DeployInFlight(status dockertypes.ApplicationStatus, updatedAt *time.Time, now time.Time) bool {
+	if status != dockertypes.ApplicationStatusBuilding {
+		return false
+	}
+	if updatedAt == nil {
+		return true
+	}
+	return now.Sub(*updatedAt) < deployStaleAfter
+}
+
 // failurePersistContext returns a context for recording a failed deploy. When
 // the job's deadline is what failed the deploy, the job's own context is
 // already cancelled; writing with it would leave the workload on "building",

@@ -605,7 +605,7 @@ func (s *ComposeService) Reload(
 	if c.ProjectID != projectID {
 		return fiberutil.NotFound()
 	}
-	if c.Status == dockertypes.ApplicationStatusBuilding {
+	if jobs.DeployInFlight(c.Status, c.UpdatedAt, time.Now().UTC()) {
 		return fiberutil.Conflict("A deployment is already in progress for this compose stack")
 	}
 	if c.LastDeployedAt == nil {
@@ -646,7 +646,7 @@ func (s *ComposeService) Deploy(
 	if c.ProjectID != projectID {
 		return nil, fiberutil.NotFound()
 	}
-	if c.Status == dockertypes.ApplicationStatusBuilding {
+	if jobs.DeployInFlight(c.Status, c.UpdatedAt, time.Now().UTC()) {
 		return nil, fiberutil.Conflict("A deployment is already in progress for this compose stack")
 	}
 

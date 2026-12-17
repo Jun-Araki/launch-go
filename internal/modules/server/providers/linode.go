@@ -8,7 +8,6 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/server/config"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
-	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"github.com/kkz6/launch-go/internal/pkg/httpclient"
 	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 )
@@ -55,12 +54,12 @@ func (p *LinodeProvider) Create(ctx context.Context, server *models.Server, cred
 		return nil, err
 	}
 
-	client := p.NewClient(token)
+	client := p.provisionClient(token)
 
 	// Generate SSH key pair
 	keyPair, err := p.GenerateKeyPair()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate key pair: %w", err)
+		return nil, fmt.Errorf("%w: generate SSH key: %w", errBeforeInstanceCreate, err)
 	}
 
 	// Get provider data
@@ -118,25 +117,9 @@ func (p *LinodeProvider) Delete(ctx context.Context, server *models.Server, cred
 
 // GetPublicIPv4 fetches the public IPv4 address
 func (p *LinodeProvider) GetPublicIPv4(ctx context.Context, server *models.Server, credentials map[string]interface{}) (string, error) {
-	token, err := ExtractToken(credentials)
+	resp, err := p.lookupInstance(ctx, server, credentials, "/linode/instances", "")
 	if err != nil {
 		return "", err
-	}
-
-	providerData := server.ProviderData
-	if providerData == nil {
-		return "", fiberutil.NotFound()
-	}
-
-	linodeID := GetStringField(providerData, "linode_id", "")
-	if linodeID == "" {
-		return "", fiberutil.NotFound()
-	}
-
-	client := p.NewClient(token)
-	resp, err := DoGet(ctx, client, "/linode/instances/"+linodeID)
-	if err != nil {
-		return "", WrapHTTPError(err, "get linode")
 	}
 
 	return p.extractPublicIPv4(resp)

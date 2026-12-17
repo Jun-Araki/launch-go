@@ -28,19 +28,27 @@ func NewDomainProviderRepository(db *gorm.DB) *DomainProviderRepository {
 // FindByTeamWithDomainCount returns providers for a team along with a
 // per-provider count of associated domains.
 func (r *DomainProviderRepository) FindByTeamWithDomainCount(ctx context.Context, teamID string) ([]models.DomainProvider, map[string]int, error) {
-	var providers []models.DomainProvider
-	err := r.DB.WithContext(ctx).
-		Preload("Domains").
+	// Count in SQL instead of loading every domain into memory.
+	domainCount := r.DB.Model(&models.Domain{}).
+		Select("COUNT(*)").
+		Where("domains.domain_provider_id = domain_providers.id")
+	var rows []struct {
+		models.DomainProvider
+		DomainsCount int
+	}
+	err := r.DB.WithContext(ctx).Model(&models.DomainProvider{}).
+		Select("domain_providers.*, (?) AS domains_count", domainCount).
 		Where("team_id = ?", teamID).
 		Order("created_at DESC").
-		Find(&providers).Error
+		Find(&rows).Error
 	if err != nil {
 		return nil, nil, err
 	}
-
-	counts := make(map[string]int, len(providers))
-	for _, p := range providers {
-		counts[p.ID] = len(p.Domains)
+	providers := make([]models.DomainProvider, 0, len(rows))
+	counts := make(map[string]int, len(rows))
+	for _, row := range rows {
+		providers = append(providers, row.DomainProvider)
+		counts[row.ID] = row.DomainsCount
 	}
 	return providers, counts, nil
 }

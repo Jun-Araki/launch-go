@@ -11,7 +11,6 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/server/config"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
-	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"github.com/kkz6/launch-go/internal/pkg/httpclient"
 	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 )
@@ -58,19 +57,19 @@ func (p *DigitalOceanProvider) Create(ctx context.Context, server *models.Server
 		return nil, err
 	}
 
-	client := p.NewClient(token)
+	client := p.provisionClient(token)
 
 	// Generate SSH key pair
 	keyPair, err := p.GenerateKeyPair()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate key pair: %w", err)
+		return nil, fmt.Errorf("%w: generate SSH key: %w", errBeforeInstanceCreate, err)
 	}
 
 	// Create SSH key on DigitalOcean
 	sshKeyName := strings.ReplaceAll(strings.ToLower(server.Name), " ", "-") + "-" + server.ID
 	sshKeyResp, err := p.createSSHKey(ctx, client, sshKeyName, keyPair.PublicKey)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: register SSH key: %w", errBeforeInstanceCreate, err)
 	}
 
 	// Get provider data
@@ -128,28 +127,12 @@ func (p *DigitalOceanProvider) Delete(ctx context.Context, server *models.Server
 
 // GetPublicIPv4 fetches the public IPv4 address of a server
 func (p *DigitalOceanProvider) GetPublicIPv4(ctx context.Context, server *models.Server, credentials map[string]interface{}) (string, error) {
-	token, err := ExtractToken(credentials)
+	droplet, err := p.lookupInstance(ctx, server, credentials, "/droplets", "droplet")
 	if err != nil {
 		return "", err
 	}
 
-	providerData := server.ProviderData
-	if providerData == nil {
-		return "", fiberutil.NotFound()
-	}
-
-	dropletID := GetStringField(providerData, "droplet_id", "")
-	if dropletID == "" {
-		return "", fiberutil.NotFound()
-	}
-
-	client := p.NewClient(token)
-	resp, err := DoGet(ctx, client, "/droplets/"+dropletID)
-	if err != nil {
-		return "", WrapHTTPError(err, "get droplet")
-	}
-
-	return p.extractPublicIPv4(resp)
+	return p.extractPublicIPv4(droplet)
 }
 
 // GetImage returns the image ID for an operating system
@@ -218,7 +201,10 @@ func (p *DigitalOceanProvider) createSSHKey(ctx context.Context, client *httpcli
 	}
 
 	idStr := ExtractServerID(sshKeyData, "id")
-	numericID, _ := strconv.ParseInt(idStr, 10, 64)
+	numericID, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || numericID <= 0 {
+		return nil, fmt.Errorf("invalid DigitalOcean SSH key ID")
+	}
 	fingerprint, _ := sshKeyData["fingerprint"].(string)
 
 	return &doSSHKeyResponse{
@@ -273,12 +259,7 @@ func (p *DigitalOceanProvider) createDroplet(ctx context.Context, client *httpcl
 	}, nil
 }
 
-func (p *DigitalOceanProvider) extractPublicIPv4(resp map[string]interface{}) (string, error) {
-	droplet, ok := GetNestedMap(resp, "droplet")
-	if !ok {
-		return "", fmt.Errorf("invalid droplet response")
-	}
-
+func (p *DigitalOceanProvider) extractPublicIPv4(droplet map[string]interface{}) (string, error) {
 	networks, ok := GetNestedMap(droplet, "networks")
 	if !ok {
 		return "", nil

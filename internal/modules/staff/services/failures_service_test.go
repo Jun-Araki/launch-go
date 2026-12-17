@@ -309,3 +309,34 @@ func TestService_Failures_Pagination(t *testing.T) {
 	require.Equal(t, int64(5), total)
 	require.Len(t, resp.Failures, 2)
 }
+
+func TestOverviewCountsEveryFailureInThePastWeek(t *testing.T) {
+	db := setupOverviewDB(t)
+	svc := newFailuresService(db)
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-7 * 24 * time.Hour)
+
+	for i := 0; i < 101; i++ {
+		require.NoError(t, db.Create(&servermodels.Server{
+			BaseModel: basemodels.BaseModel{UpdatedAt: &start}, Status: servertypes.ServerStatusFailed,
+		}).Error)
+	}
+	for _, date := range []time.Time{now, start.Add(-time.Second), now.Add(time.Second)} {
+		require.NoError(t, db.Create(&servermodels.Server{
+			BaseModel: basemodels.BaseModel{UpdatedAt: &date}, Status: servertypes.ServerStatusRunning,
+			ProvisionError: strPtr("failed to provision"),
+		}).Error)
+	}
+	for _, name := range []string{"Install PHP", "Update Launch Agent", "Restart PHP"} {
+		require.NoError(t, db.Create(&servermodels.Task{
+			BaseModel: basemodels.BaseModel{UpdatedAt: &now}, Status: string(servertypes.TaskStatusTimeout), Name: name,
+		}).Error)
+	}
+	require.NoError(t, db.Create(&sitemodels.Deployment{
+		BaseModel: basemodels.BaseModel{UpdatedAt: &now}, Status: sitetypes.DeploymentStatusFailed,
+	}).Error)
+
+	ov, err := svc.Overview(context.Background(), now)
+	require.NoError(t, err)
+	require.EqualValues(t, 105, ov.Platform.Failures7d)
+}

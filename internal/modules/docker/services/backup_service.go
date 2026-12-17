@@ -15,6 +15,7 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/docker/jobs"
 	"github.com/kkz6/launch-go/internal/modules/docker/models"
 	"github.com/kkz6/launch-go/internal/modules/docker/tasks"
+	dockertypes "github.com/kkz6/launch-go/internal/modules/docker/types"
 	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	pkgservice "github.com/kkz6/launch-go/internal/pkg/service"
 	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
@@ -346,6 +347,15 @@ func (s *BackupService) resolveRestoreTarget(
 		return nil, nil, fiberutil.BadRequest(fmt.Sprintf(
 			"Cannot restore a %s backup into a %s database",
 			source.Engine, target.Engine,
+		))
+	}
+	// Snapshots come from the source database, so its version describes
+	// their format. Reject an older target here, before the restore task
+	// touches it: an older engine cannot read a newer snapshot.
+	if !dockertypes.RestoreVersionCompatible(source.EngineVersion, target.EngineVersion) {
+		return nil, nil, fiberutil.BadRequest(fmt.Sprintf(
+			"Cannot restore a %s %s backup into a %s %s database; the target must run the same or a newer version",
+			source.Engine, source.EngineVersion, target.Engine, target.EngineVersion,
 		))
 	}
 

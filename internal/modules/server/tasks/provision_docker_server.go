@@ -25,9 +25,10 @@ const (
 // database credentials, agent URL) and adds Docker/Traefik specifics.
 type ProvisionDockerServerConfig struct {
 	// Server and team info for callbacks
-	ServerID   string
-	TeamID     string
-	ServerName string
+	ProvisionAttempt int64
+	ServerID         string
+	TeamID           string
+	ServerName       string
 
 	// Server info
 	MemoryInMB int
@@ -71,13 +72,7 @@ type ProvisionDockerServerConfig struct {
 
 // provisionDockerCallbackData holds data needed for callback handling.
 // Only IDs and primitives — never models or pointers.
-type provisionDockerCallbackData struct {
-	ServerID       string `json:"server_id"`
-	TeamID         string `json:"team_id"`
-	ServerName     string `json:"server_name"`
-	ServerIP       string `json:"server_ip"`
-	ServerUsername string `json:"server_username"`
-}
+type provisionDockerCallbackData provisionCallbackData
 
 // ProvisionDockerServerTask implements Task and CallbackPayload interfaces.
 type ProvisionDockerServerTask struct {
@@ -182,11 +177,12 @@ func ProvisionDockerServer(config ProvisionDockerServerConfig) *ProvisionDockerS
 			taskrunner.WithTimeoutSeconds(provisioningTimeout(len(config.SetupScripts))),
 		),
 		callback: provisionDockerCallbackData{
-			ServerID:       config.ServerID,
-			TeamID:         config.TeamID,
-			ServerName:     config.ServerName,
-			ServerIP:       config.PublicIPv4,
-			ServerUsername: config.Username,
+			ProvisionAttempt: config.ProvisionAttempt,
+			ServerID:         config.ServerID,
+			TeamID:           config.TeamID,
+			ServerName:       config.ServerName,
+			ServerIP:         config.PublicIPv4,
+			ServerUsername:   config.Username,
 		},
 	}
 }
@@ -212,14 +208,12 @@ func (t *ProvisionDockerServerTask) OnSuccess(ctx context.Context, cbCtx *taskru
 
 	now := time.Now()
 
-	if err := cbCtx.DB.Model(&models.Server{}).
-		Where("id = ?", t.callback.ServerID).
-		Updates(map[string]interface{}{
-			"status":         types.ServerStatusRunning,
-			"provisioned_at": now,
-			"progress":       100,
-		}).Error; err != nil {
-		return fmt.Errorf("failed to update server status: %w", err)
+	if updated, err := provisionCallbackData(t.callback).finish(ctx, cbCtx, map[string]interface{}{
+		"status":         types.ServerStatusRunning,
+		"provisioned_at": now,
+		"progress":       100,
+	}); !updated {
+		return err
 	}
 
 	if err := cbCtx.DB.Model(&models.FirewallRule{}).
@@ -263,10 +257,8 @@ func (t *ProvisionDockerServerTask) OnFailure(ctx context.Context, cbCtx *taskru
 			Msg("ProvisionDockerServer: onFailed callback triggered")
 	}
 
-	if err := cbCtx.DB.Model(&models.Server{}).
-		Where("id = ?", t.callback.ServerID).
-		Update("status", types.ServerStatusFailed).Error; err != nil {
-		return fmt.Errorf("failed to update server status: %w", err)
+	if updated, err := provisionCallbackData(t.callback).finish(ctx, cbCtx, map[string]any{"status": types.ServerStatusFailed}); !updated {
+		return err
 	}
 
 	cbCtx.BroadcastToTeam(t.callback.TeamID, "server.provision_failed", map[string]interface{}{
@@ -298,10 +290,8 @@ func (t *ProvisionDockerServerTask) OnExpired(ctx context.Context, cbCtx *taskru
 			Msg("ProvisionDockerServer: onTimeout callback triggered")
 	}
 
-	if err := cbCtx.DB.Model(&models.Server{}).
-		Where("id = ?", t.callback.ServerID).
-		Update("status", types.ServerStatusFailed).Error; err != nil {
-		return fmt.Errorf("failed to update server status: %w", err)
+	if updated, err := provisionCallbackData(t.callback).finish(ctx, cbCtx, map[string]any{"status": types.ServerStatusFailed}); !updated {
+		return err
 	}
 
 	cbCtx.BroadcastToTeam(t.callback.TeamID, "server.provision_timeout", map[string]interface{}{
@@ -322,6 +312,9 @@ func (t *ProvisionDockerServerTask) OnExpired(ctx context.Context, cbCtx *taskru
 }
 
 func (t *ProvisionDockerServerTask) dispatchCleanupJob(cbCtx *taskrunner.CallbackContext) {
+	if t.callback.ProvisionAttempt != 0 {
+		return
+	}
 	if err := cbCtx.DispatchJob("server:cleanup_failed_provisioning", map[string]interface{}{
 		"server_id": t.callback.ServerID,
 		"team_id":   t.callback.TeamID,

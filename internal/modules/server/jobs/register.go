@@ -1,6 +1,9 @@
 package jobs
 
 import (
+	"context"
+	"time"
+
 	"github.com/hibiken/asynq"
 
 	"github.com/kkz6/launch-go/internal/modules/server/contracts"
@@ -10,10 +13,19 @@ import (
 
 var deps *JobDeps
 
+const TypeReconcileInitialProvisioning = "server:reconcile_initial_provisioning"
+
+func NewReconcileInitialProvisioningTask() (*asynq.Task, error) {
+	return pkgjobs.Task(TypeReconcileInitialProvisioning, struct{}{}, asynq.Unique(time.Minute))
+}
+
 // Register initializes and registers all server job handlers.
 func Register(mux *asynq.ServeMux, appDeps app.Deps, repos contracts.RepositoryRegistry) {
 	deps = NewJobDeps(appDeps, repos)
 	registerHandlers(mux)
+	mux.HandleFunc(TypeReconcileInitialProvisioning, func(ctx context.Context, _ *asynq.Task) error {
+		return ReconcileInitialProvisioning(ctx, appDeps.DB, appDeps.Queue)
+	})
 }
 
 func registerHandlers(mux *asynq.ServeMux) {

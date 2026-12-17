@@ -38,7 +38,7 @@ func (w *foregroundOutput) Write(data []byte) (int, error) {
 		data = data[:remaining]
 		w.truncated = true
 	}
-	w.buffer.Write(data)
+	_, _ = w.buffer.Write(data)
 	if w.callback != nil && time.Since(w.lastUpdate) >= time.Second {
 		w.callback(w.snapshot())
 		w.lastUpdate = time.Now()

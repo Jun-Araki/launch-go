@@ -10,7 +10,6 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/server/config"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
-	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"github.com/kkz6/launch-go/internal/pkg/httpclient"
 	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 )
@@ -58,22 +57,22 @@ func (p *VultrProvider) Create(ctx context.Context, server *models.Server, crede
 	}
 	osID, err := strconv.Atoi(p.GetImage(p.getOperatingSystem(server)))
 	if err != nil || osID <= 0 {
-		return nil, fmt.Errorf("invalid Vultr OS image ID")
+		return nil, fmt.Errorf("%w: invalid Vultr OS image ID", errBeforeInstanceCreate)
 	}
 
-	client := p.NewClient(token)
+	client := p.provisionClient(token)
 
 	// Generate SSH key pair
 	keyPair, err := p.GenerateKeyPair()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate key pair: %w", err)
+		return nil, fmt.Errorf("%w: generate SSH key: %w", errBeforeInstanceCreate, err)
 	}
 
 	// Create SSH key
 	sshKeyName := "server-" + server.ID + "-key"
 	sshKeyResp, err := p.createSSHKey(ctx, client, sshKeyName, keyPair.PublicKey)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: register SSH key: %w", errBeforeInstanceCreate, err)
 	}
 	sshKeyID := sshKeyResp.ID
 
@@ -135,30 +134,9 @@ func (p *VultrProvider) Delete(ctx context.Context, server *models.Server, crede
 
 // GetPublicIPv4 fetches the public IPv4 address
 func (p *VultrProvider) GetPublicIPv4(ctx context.Context, server *models.Server, credentials map[string]interface{}) (string, error) {
-	token, err := ExtractToken(credentials)
+	instance, err := p.lookupInstance(ctx, server, credentials, "/instances", "instance")
 	if err != nil {
 		return "", err
-	}
-
-	providerData := server.ProviderData
-	if providerData == nil {
-		return "", fiberutil.NotFound()
-	}
-
-	vultrID := GetStringField(providerData, "vultr_id", "")
-	if vultrID == "" {
-		return "", fiberutil.NotFound()
-	}
-
-	client := p.NewClient(token)
-	resp, err := DoGet(ctx, client, "/instances/"+vultrID)
-	if err != nil {
-		return "", WrapHTTPError(err, "get instance")
-	}
-
-	instance, ok := GetNestedMap(resp, "instance")
-	if !ok {
-		return "", fmt.Errorf("invalid instance response")
 	}
 
 	return GetStringField(instance, "main_ip", ""), nil
@@ -254,9 +232,11 @@ func (p *VultrProvider) createSSHKey(ctx context.Context, client *httpclient.Cli
 		return nil, fmt.Errorf("invalid SSH key response")
 	}
 
-	return &vultrSSHKeyResponse{
-		ID: GetStringField(sshKeyData, "id", ""),
-	}, nil
+	id := GetStringField(sshKeyData, "id", "")
+	if !providerIDFormat.MatchString(id) {
+		return nil, fmt.Errorf("invalid Vultr SSH key ID")
+	}
+	return &vultrSSHKeyResponse{ID: id}, nil
 }
 
 type vultrInstanceResponse struct {

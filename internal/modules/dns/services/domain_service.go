@@ -11,6 +11,7 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/dns/models"
 	"github.com/kkz6/launch-go/internal/modules/dns/providers"
 	dnstypes "github.com/kkz6/launch-go/internal/modules/dns/types"
+	"github.com/kkz6/launch-go/internal/pkg/apperror"
 	pkgdto "github.com/kkz6/launch-go/internal/pkg/dto"
 )
 
@@ -24,30 +25,20 @@ func NewDomainService(deps *ServiceDeps) *DomainService {
 	return &DomainService{BaseService: NewBaseService(deps)}
 }
 
-// CreateDomain creates a new domain and returns the response DTO.
 func (s *DomainService) CreateDomain(ctx context.Context, teamID, userID string, req *dto.CreateDomainRequest) (dto.DomainResponse, error) {
-	domain, err := s.buildAndDispatchDomain(ctx, teamID, userID, req)
-	if err != nil {
-		return dto.DomainResponse{}, err
-	}
-	return dto.ToDomainResponse(domain), nil
-}
-
-// createDomain runs the create flow and returns the created model.
-func (s *DomainService) buildAndDispatchDomain(ctx context.Context, teamID, userID string, req *dto.CreateDomainRequest) (*models.Domain, error) {
 	provider, err := s.Repos().Provider().FindByIDAndTeam(ctx, req.Provider, teamID)
 	if err != nil {
-		return nil, notFoundAs(err, "Provider not found")
+		return dto.DomainResponse{}, notFoundAs(err, "Provider not found")
 	}
 
 	dnsProvider, err := providers.NewProvider(providers.DNSProviderType(provider.Provider), provider.Credentials, provider.AdditionalData)
 	if err != nil {
-		return nil, err
+		return dto.DomainResponse{}, err
 	}
 
-	providerID, err := dnsProvider.AddDomain(ctx, req.Address)
+	providerID, err := dnsProvider.EnsureDomain(ctx, req.Address)
 	if err != nil {
-		return nil, wrapProviderErr(err)
+		return dto.DomainResponse{}, wrapProviderErr(err)
 	}
 
 	domain := &models.Domain{
@@ -91,14 +82,11 @@ func (s *DomainService) buildAndDispatchDomain(ctx context.Context, teamID, user
 	})
 
 	if err != nil {
-		// Compensating action: remove the domain from the provider.
-		if deleteErr := dnsProvider.DeleteDomain(ctx, req.Address); deleteErr != nil {
-			s.Logger.Error().Err(deleteErr).Str("domain", req.Address).Msg("Failed to delete domain from provider after DB transaction failure")
-		}
-		return nil, err
+		return dto.DomainResponse{}, apperror.ErrInternal.WithCode("dns.domain_save_unconfirmed").
+			WithMessage("Could not confirm the domain was saved in Launchctl. Your DNS zone remains at the provider. Refresh the Domains list. If the domain is missing, add it again with the same provider.").Wrap(err)
 	}
 
-	return domain, nil
+	return dto.ToDomainResponse(domain), nil
 }
 
 // GetDomain retrieves a domain by ID.
@@ -131,10 +119,8 @@ func (s *DomainService) GetDomainPage(ctx context.Context, id, teamID string) (d
 		return dto.DomainShowPageData{}, err
 	}
 
-	records, err := s.GetDomainRecords(ctx, id, teamID)
-	if err != nil {
-		return dto.DomainShowPageData{}, err
-	}
+	// GetDomain already loads the authorized domain's ordered records.
+	records := pkgdto.TransformSlice(domain.Records, dto.ToDNSRecordResponse)
 
 	recordTypeOptions := pkgdto.MapSliceValue(GetRecordTypes(), func(rt string) dto.RecordTypeOption {
 		return dto.RecordTypeOption{Value: rt, Label: rt}
@@ -216,16 +202,12 @@ func (s *DomainService) DeleteDomain(ctx context.Context, id, teamID, userID str
 
 // GetDomainRecords retrieves all DNS records for a domain.
 func (s *DomainService) GetDomainRecords(ctx context.Context, domainID, teamID string) ([]dto.DNSRecordResponse, error) {
-	domain, err := s.Repos().Domain().FindByIDAndTeam(ctx, domainID, teamID)
+	domain, err := s.Repos().Domain().FindByIDAndTeamWithRecords(ctx, domainID, teamID)
 	if err != nil {
 		return nil, notFoundAs(err, "Domain not found")
 	}
 
-	records, err := s.Repos().DNSRecord().FindByDomain(ctx, domain.ID)
-	if err != nil {
-		return nil, err
-	}
-	return pkgdto.TransformSlice(records, dto.ToDNSRecordResponse), nil
+	return pkgdto.TransformSlice(domain.Records, dto.ToDNSRecordResponse), nil
 }
 
 // GetDomainNameservers retrieves nameservers for a domain from its provider.

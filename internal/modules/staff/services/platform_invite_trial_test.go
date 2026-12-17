@@ -71,7 +71,8 @@ func TestAcceptPlatformInviteWithTrial_CreatesSubscriptionAndAcceptsInvite(t *te
 	svc, db := setupTrialService(t)
 	ctx := context.Background()
 
-	invitation := seedInvitation(t, db, nil)
+	svc.SetPlans(billingmodels.PlansFromConfig("prod_hobby", "prod_compact", "prod_turbo"))
+	invitation := seedInvitation(t, db, func(p *authmodels.PlatformInvitation) { p.PlanID = "compact" })
 	const teamID = "01TEAMTEAMTEAMTEAMTEAMTEAM"
 
 	before := time.Now()
@@ -86,6 +87,7 @@ func TestAcceptPlatformInviteWithTrial_CreatesSubscriptionAndAcceptsInvite(t *te
 	require.NotNil(t, sub.TrialEndsAt)
 	assert.WithinDuration(t, invitation.TrialEndsAt, *sub.TrialEndsAt, time.Second)
 	assert.Equal(t, billingmodels.ProviderPolar, sub.Provider)
+	assert.Equal(t, "prod_compact", sub.ProductID)
 
 	var stored authmodels.PlatformInvitation
 	require.NoError(t, db.Where("id = ?", invitation.ID).First(&stored).Error)

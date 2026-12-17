@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -466,12 +467,23 @@ func (r *TaskRecoverer) markerHandlerForTask(task *models.Task) taskrunner.Marke
 	}
 	switch task.Type {
 	case ProvisionFreshServerTaskType, ProvisionDockerServerTaskType:
+		var callback provisionCallbackData
+		instance, err := taskrunner.UnmarshalInstance(task.Instance.String())
+		if err != nil {
+			return nil
+		}
+		if instance != nil {
+			if json.Unmarshal(instance.Payload, &callback) != nil || callback.ServerID != task.ServerID || callback.TeamID != task.Server.TeamID {
+				return nil
+			}
+		}
 		return NewProvisionMarkerHandler(ProvisionMarkerHandlerConfig{
-			DB:          r.db,
-			Broadcaster: r.broadcaster,
-			Logger:      r.logger,
-			ServerID:    task.ServerID,
-			TeamID:      task.Server.TeamID,
+			ProvisionAttempt: callback.ProvisionAttempt,
+			DB:               r.db,
+			Broadcaster:      r.broadcaster,
+			Logger:           r.logger,
+			ServerID:         task.ServerID,
+			TeamID:           task.Server.TeamID,
 		})
 	default:
 		return nil

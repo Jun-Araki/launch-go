@@ -11,7 +11,6 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/server/config"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/types"
-	fiberutil "github.com/kkz6/launch-go/internal/pkg/fiber"
 	"github.com/kkz6/launch-go/internal/pkg/httpclient"
 	"github.com/kkz6/launch-go/internal/pkg/launch/sshkey"
 )
@@ -58,19 +57,19 @@ func (p *HetznerProvider) Create(ctx context.Context, server *models.Server, cre
 		return nil, err
 	}
 
-	client := p.NewClient(token)
+	client := p.provisionClient(token)
 
 	// Generate SSH key pair
 	keyPair, err := p.GenerateKeyPair()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate key pair: %w", err)
+		return nil, fmt.Errorf("%w: generate SSH key: %w", errBeforeInstanceCreate, err)
 	}
 
 	// Create SSH key
 	sshKeyName := "server-" + server.ID + "-key"
 	sshKeyResp, err := p.createSSHKey(ctx, client, sshKeyName, keyPair.PublicKey)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: register SSH key: %w", errBeforeInstanceCreate, err)
 	}
 	sshKeyID := sshKeyResp.ID
 
@@ -136,28 +135,12 @@ func (p *HetznerProvider) Delete(ctx context.Context, server *models.Server, cre
 
 // GetPublicIPv4 fetches the public IPv4 address
 func (p *HetznerProvider) GetPublicIPv4(ctx context.Context, server *models.Server, credentials map[string]interface{}) (string, error) {
-	token, err := ExtractToken(credentials)
+	serverData, err := p.lookupInstance(ctx, server, credentials, "/servers", "server")
 	if err != nil {
 		return "", err
 	}
 
-	providerData := server.ProviderData
-	if providerData == nil {
-		return "", fiberutil.NotFound()
-	}
-
-	hetznerID := GetStringField(providerData, "hetzner_id", "")
-	if hetznerID == "" {
-		return "", fiberutil.NotFound()
-	}
-
-	client := p.NewClient(token)
-	resp, err := DoGet(ctx, client, "/servers/"+hetznerID)
-	if err != nil {
-		return "", WrapHTTPError(err, "get server")
-	}
-
-	return p.extractPublicIPv4(resp)
+	return p.extractPublicIPv4(serverData)
 }
 
 // GetImage returns the image ID for an operating system
@@ -253,7 +236,7 @@ type hetznerServerResponse struct {
 func (p *HetznerProvider) createServer(ctx context.Context, client *httpclient.Client, name, region, plan, image, sshKeyID string) (*hetznerServerResponse, error) {
 	numericKeyID, err := strconv.ParseInt(sshKeyID, 10, 64)
 	if err != nil || numericKeyID <= 0 {
-		return nil, fmt.Errorf("invalid Hetzner SSH key ID")
+		return nil, fmt.Errorf("%w: invalid Hetzner SSH key ID", errBeforeInstanceCreate)
 	}
 	body := map[string]interface{}{
 		"automount":   false,
@@ -287,12 +270,7 @@ func (p *HetznerProvider) createServer(ctx context.Context, client *httpclient.C
 	}, nil
 }
 
-func (p *HetznerProvider) extractPublicIPv4(resp map[string]interface{}) (string, error) {
-	serverData, ok := GetNestedMap(resp, "server")
-	if !ok {
-		return "", fmt.Errorf("invalid server response")
-	}
-
+func (p *HetznerProvider) extractPublicIPv4(serverData map[string]interface{}) (string, error) {
 	if publicNet, ok := GetNestedMap(serverData, "public_net"); ok {
 		if ipv4, ok := GetNestedMap(publicNet, "ipv4"); ok {
 			return GetStringField(ipv4, "ip", ""), nil

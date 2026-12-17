@@ -14,6 +14,7 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/certificate"
 	certjobs "github.com/kkz6/launch-go/internal/modules/certificate/jobs"
 	dockerjobs "github.com/kkz6/launch-go/internal/modules/docker/jobs"
+	servertasks "github.com/kkz6/launch-go/internal/modules/server/tasks"
 	"github.com/kkz6/launch-go/internal/pkg/app"
 	"github.com/kkz6/launch-go/internal/pkg/taskrunner"
 	"github.com/kkz6/launch-go/internal/schedule"
@@ -53,6 +54,24 @@ func TestWorkerKernelHandlesEveryScheduledTask(t *testing.T) {
 	}
 }
 
+func TestWorkerSchedulesInitialProvisioningRecovery(t *testing.T) {
+	_, mux, db := bootTestWorker(t)
+	require.NoError(t, db.Exec("CREATE TABLE servers (id TEXT PRIMARY KEY, initial_provision_pending BOOLEAN, archived_at TIMESTAMP, status TEXT, cloud_create_state TEXT, provider TEXT)").Error)
+	count := 0
+	for _, item := range schedule.GetScheduledTasks() {
+		if item.Name != "reconcile-initial-provisioning" {
+			continue
+		}
+		count++
+		require.Equal(t, "* * * * *", item.CronSpec)
+		require.NotNil(t, item.Task)
+		_, pattern := mux.Handler(item.Task)
+		require.Equal(t, "server:reconcile_initial_provisioning", pattern)
+		require.NoError(t, mux.ProcessTask(t.Context(), item.Task))
+	}
+	require.Equal(t, 1, count, "the worker must schedule initial provisioning recovery once per minute")
+}
+
 func TestWorkerKernelHandlesCertificateFanout(t *testing.T) {
 	_, mux, _ := bootTestWorker(t)
 	task, err := certjobs.NewFanoutCertificateTask("certificate-1", "team-1")
@@ -81,4 +100,13 @@ func TestWorkerKernelSharesCertificateRepositoriesWithDockerJobs(t *testing.T) {
 	fanout := certjobs.NewFanoutCertificateJob(certjobs.FanoutCertificatePayload{}).(*certjobs.FanoutCertificateJob)
 	require.NotNil(t, fanout.Deps)
 	assert.Same(t, application.Deps.CertRepos, fanout.Deps.Repos)
+}
+
+func TestWorkerRegistersProvisioningCallbacksBeforeRecovery(t *testing.T) {
+	bootTestWorker(t)
+	for _, taskType := range []string{servertasks.ProvisionFreshServerTaskType, servertasks.ProvisionDockerServerTaskType} {
+		callback, err := taskrunner.Reconstruct(taskType, []byte(`{"server_id":"server","team_id":"team","provision_attempt":2}`))
+		require.NoError(t, err)
+		require.NotNil(t, callback)
+	}
 }

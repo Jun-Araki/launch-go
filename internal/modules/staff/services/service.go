@@ -41,11 +41,10 @@ type Service struct {
 	// via SetJWTSecret out of config; never read from the environment directly.
 	jwtSecret string
 
-	// monthlyEquivByProduct maps a billing product id to its monthly-equivalent
-	// price in cents (yearly products divided by 12). Used to compute MRR. When
-	// nil it is lazily built from the default plan config; tests inject a fixed
-	// map via SetMonthlyEquivByProduct for determinism.
-	monthlyEquivByProduct map[string]int64
+	// plans is the plan catalogue with Polar product ids, used to price MRR and
+	// group subscriptions by plan. The module wires it from config via
+	// SetPlans; when unset MRR is 0.
+	plans []billingmodels.Plan
 
 	// emailSender delivers the platform-invitation email. Wired from main.go via
 	// SetInvitationDeps. When nil, InviteUser still creates the invite row but

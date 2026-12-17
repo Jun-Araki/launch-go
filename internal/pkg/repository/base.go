@@ -60,58 +60,27 @@ func (r *Base[T]) Create(ctx context.Context, entity *T) error {
 
 // FindByID finds a record by ID
 func (r *Base[T]) FindByID(ctx context.Context, id string) (*T, error) {
-	var entity T
-	err := r.QueryCtx(ctx).First(&entity, "id = ?", id).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, err
-	}
-	return &entity, nil
+	return FindOne[T](ctx, r.QueryCtx(ctx), WithID(id))
 }
 
 // FindByIDAndServer finds a record by ID and server ID
 func (r *Base[T]) FindByIDAndServer(ctx context.Context, id, serverID string) (*T, error) {
-	var entity T
-	err := r.QueryCtx(ctx).First(&entity, "id = ? AND server_id = ?", id, serverID).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, err
-	}
-	return &entity, nil
+	return FindOne[T](ctx, r.QueryCtx(ctx), WithID(id), WithServerID(serverID))
 }
 
 // FindByServer finds all records for a server
 func (r *Base[T]) FindByServer(ctx context.Context, serverID string) ([]T, error) {
-	var entities []T
-	err := r.QueryCtx(ctx).
-		Where("server_id = ?", serverID).
-		Order("created_at DESC").
-		Find(&entities).Error
-	return entities, err
+	return FindAll[T](ctx, r.QueryCtx(ctx), WithServerID(serverID), OrderByCreatedDesc())
 }
 
 // FindByTeam finds all records for a team
 func (r *Base[T]) FindByTeam(ctx context.Context, teamID string) ([]T, error) {
-	var entities []T
-	err := r.QueryCtx(ctx).
-		Where("team_id = ?", teamID).
-		Order("created_at DESC").
-		Find(&entities).Error
-	return entities, err
+	return FindAll[T](ctx, r.QueryCtx(ctx), WithTeamID(teamID), OrderByCreatedDesc())
 }
 
 // FindByUser finds all records for a user
 func (r *Base[T]) FindByUser(ctx context.Context, userID string) ([]T, error) {
-	var entities []T
-	err := r.QueryCtx(ctx).
-		Where("user_id = ?", userID).
-		Order("created_at DESC").
-		Find(&entities).Error
-	return entities, err
+	return FindAll[T](ctx, r.QueryCtx(ctx), WithUserID(userID), OrderByCreatedDesc())
 }
 
 // Update updates a record
@@ -136,57 +105,27 @@ func (r *Base[T]) Delete(ctx context.Context, id string) error {
 
 // Exists checks if a record exists by ID
 func (r *Base[T]) Exists(ctx context.Context, id string) (bool, error) {
-	var count int64
-	var entity T
-	err := r.DB.WithContext(ctx).
-		Model(&entity).
-		Where("id = ?", id).
-		Count(&count).Error
-	return count > 0, err
+	return Exists[T](ctx, r.DB, WithID(id))
 }
 
 // ExistsByNameAndServer checks if a record exists with the given name on the server
 func (r *Base[T]) ExistsByNameAndServer(ctx context.Context, name, serverID string) (bool, error) {
-	var count int64
-	var entity T
-	err := r.DB.WithContext(ctx).
-		Model(&entity).
-		Where("name = ? AND server_id = ?", name, serverID).
-		Count(&count).Error
-	return count > 0, err
+	return Exists[T](ctx, r.DB, WithName(name), WithServerID(serverID))
 }
 
 // FindByNameAndServer finds a record by name and server ID
 func (r *Base[T]) FindByNameAndServer(ctx context.Context, name, serverID string) (*T, error) {
-	var entity T
-	err := r.QueryCtx(ctx).
-		First(&entity, "name = ? AND server_id = ?", name, serverID).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, err
-	}
-	return &entity, nil
+	return FindOne[T](ctx, r.QueryCtx(ctx), WithName(name), WithServerID(serverID))
 }
 
 // Count returns the total count of records
 func (r *Base[T]) Count(ctx context.Context) (int64, error) {
-	var count int64
-	var entity T
-	err := r.DB.WithContext(ctx).Model(&entity).Count(&count).Error
-	return count, err
+	return Count[T](ctx, r.DB)
 }
 
 // CountByServer returns the count of records for a server
 func (r *Base[T]) CountByServer(ctx context.Context, serverID string) (int64, error) {
-	var count int64
-	var entity T
-	err := r.DB.WithContext(ctx).
-		Model(&entity).
-		Where("server_id = ?", serverID).
-		Count(&count).Error
-	return count, err
+	return Count[T](ctx, r.DB, WithServerID(serverID))
 }
 
 // Transaction executes a function within a database transaction
@@ -210,39 +149,17 @@ func (r *Base[T]) WithPreload(ctx context.Context, relations ...string) *gorm.DB
 
 // FindByIDOrFail finds a record by ID or returns a 404 error
 func (r *Base[T]) FindByIDOrFail(ctx context.Context, id string) (*T, error) {
-	entity, err := r.FindByID(ctx, id)
-	if err != nil {
-		if fiberutil.IsNotFound(err) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, fiberutil.Internal()
-	}
-	return entity, nil
+	return FindOneOrFail[T](ctx, r.QueryCtx(ctx), WithID(id))
 }
 
 // FindByIDAndServerOrFail finds a record by ID and server ID or returns a 404 error
 func (r *Base[T]) FindByIDAndServerOrFail(ctx context.Context, id, serverID string) (*T, error) {
-	entity, err := r.FindByIDAndServer(ctx, id, serverID)
-	if err != nil {
-		if fiberutil.IsNotFound(err) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, fiberutil.Internal()
-	}
-	return entity, nil
+	return FindOneOrFail[T](ctx, r.QueryCtx(ctx), WithID(id), WithServerID(serverID))
 }
 
 // FirstOrFail executes a query and returns a 404 error if not found
 func (r *Base[T]) FirstOrFail(ctx context.Context, query *gorm.DB) (*T, error) {
-	var entity T
-	err := query.WithContext(ctx).First(&entity).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, fiberutil.Internal()
-	}
-	return &entity, nil
+	return FindOneOrFail[T](ctx, query)
 }
 
 // MustFind is an alias for FindByIDOrFail (more idiomatic Go naming)
@@ -252,38 +169,18 @@ func (r *Base[T]) MustFind(ctx context.Context, id string) (*T, error) {
 
 // FindByIDAndTeam finds a record by ID and team ID with optional extra preloads
 func (r *Base[T]) FindByIDAndTeam(ctx context.Context, id, teamID string, preloads ...string) (*T, error) {
-	var entity T
-	err := r.QueryCtx(ctx, preloads...).First(&entity, "id = ? AND team_id = ?", id, teamID).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, err
-	}
-	return &entity, nil
+	return FindOne[T](ctx, r.QueryCtx(ctx, preloads...), WithID(id), WithTeamID(teamID))
 }
 
 // FindByIDAndTeamOrFail finds a record by ID and team ID or returns a 404 error
 func (r *Base[T]) FindByIDAndTeamOrFail(ctx context.Context, id, teamID string, preloads ...string) (*T, error) {
-	entity, err := r.FindByIDAndTeam(ctx, id, teamID, preloads...)
-	if err != nil {
-		if fiberutil.IsNotFound(err) {
-			return nil, fiberutil.NotFound()
-		}
-		return nil, fiberutil.Internal()
-	}
-	return entity, nil
+	return FindOneOrFail[T](ctx, r.QueryCtx(ctx, preloads...), WithID(id), WithTeamID(teamID))
 }
 
 // FindByServerAndTeam finds all records for a server that belong to a specific team.
 // This is useful for entities that have both server_id and team_id columns.
 func (r *Base[T]) FindByServerAndTeam(ctx context.Context, serverID, teamID string) ([]T, error) {
-	var entities []T
-	err := r.QueryCtx(ctx).
-		Where("server_id = ? AND team_id = ?", serverID, teamID).
-		Order("created_at DESC").
-		Find(&entities).Error
-	return entities, err
+	return FindAll[T](ctx, r.QueryCtx(ctx), WithServerID(serverID), WithTeamID(teamID), OrderByCreatedDesc())
 }
 
 // UpdateStatus updates the status field of a record by ID
@@ -324,63 +221,16 @@ func (p *PaginatedResult[T]) IsEmpty() bool {
 }
 
 // Paginate executes a paginated query.
-// The query should NOT have Offset/Limit already applied.
+// Existing Offset/Limit are ignored for the total and replaced for the page.
+// The caller's query is not modified.
 // Page is 1-indexed (first page is 1, not 0).
 //
 // Usage:
 //
-//	query := r.DB.WithContext(ctx).Where("team_id = ?", teamID).Order("created_at DESC")
+//	query := r.DB.WithContext(ctx).Model(&models.Server{}).Where("team_id = ?", teamID).Order("created_at DESC")
 //	result, err := repository.Paginate[models.Server](query, 1, 10)
 func Paginate[T any](query *gorm.DB, page, perPage int) (*PaginatedResult[T], error) {
-	// Ensure valid pagination params
-	if page < 1 {
-		page = 1
-	}
-	if perPage < 1 {
-		perPage = 10
-	}
-	if perPage > 100 {
-		perPage = 100 // Cap at 100 to prevent abuse
-	}
-
-	// Count total using a fresh session to avoid interference with offset/limit
-	var total int64
-	countQuery := query.Session(&gorm.Session{})
-	if err := countQuery.Count(&total).Error; err != nil {
-		return nil, err
-	}
-
-	// Calculate total pages
-	totalPages := int(total) / perPage
-	if int(total)%perPage > 0 {
-		totalPages++
-	}
-
-	// If no results, return empty result
-	if total == 0 {
-		return &PaginatedResult[T]{
-			Data:       []T{},
-			Total:      0,
-			Page:       page,
-			PerPage:    perPage,
-			TotalPages: 0,
-		}, nil
-	}
-
-	// Fetch data with offset/limit
-	var results []T
-	offset := (page - 1) * perPage
-	if err := query.Offset(offset).Limit(perPage).Find(&results).Error; err != nil {
-		return nil, err
-	}
-
-	return &PaginatedResult[T]{
-		Data:       results,
-		Total:      total,
-		Page:       page,
-		PerPage:    perPage,
-		TotalPages: totalPages,
-	}, nil
+	return PaginateWithCount[T](query, query, page, perPage)
 }
 
 // PaginateWithCount is like Paginate but uses a separate count query.
@@ -409,7 +259,7 @@ func PaginateWithCount[T any](countQuery, dataQuery *gorm.DB, page, perPage int)
 
 	// Count total
 	var total int64
-	if err := countQuery.Count(&total).Error; err != nil {
+	if err := countQuery.Session(&gorm.Session{}).Limit(-1).Offset(-1).Count(&total).Error; err != nil {
 		return nil, err
 	}
 
@@ -419,21 +269,21 @@ func PaginateWithCount[T any](countQuery, dataQuery *gorm.DB, page, perPage int)
 		totalPages++
 	}
 
-	// If no results, return empty result
-	if total == 0 {
+	// Return out-of-range pages before calculating an offset, which may overflow.
+	if page > totalPages {
 		return &PaginatedResult[T]{
 			Data:       []T{},
-			Total:      0,
+			Total:      total,
 			Page:       page,
 			PerPage:    perPage,
-			TotalPages: 0,
+			TotalPages: totalPages,
 		}, nil
 	}
 
 	// Fetch data with offset/limit
 	var results []T
 	offset := (page - 1) * perPage
-	if err := dataQuery.Offset(offset).Limit(perPage).Find(&results).Error; err != nil {
+	if err := dataQuery.Session(&gorm.Session{}).Offset(offset).Limit(perPage).Find(&results).Error; err != nil {
 		return nil, err
 	}
 

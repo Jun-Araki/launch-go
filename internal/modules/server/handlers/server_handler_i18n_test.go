@@ -97,3 +97,13 @@ func TestLocalizeProvisionStatusEnglishPreservesUnknownStoredError(t *testing.T)
 
 	assert.Equal(t, storedError, status.ErrorMessage)
 }
+
+func TestLocalizePendingProvisionAcrossStatusFields(t *testing.T) {
+	waiting := dto.ProvisionStatusStep{Name: "waiting_for_provisioning", Description: "Waiting for provisioning to start", Status: "current"}
+	status := dto.ProvisionStatusResponse{CurrentStep: &waiting, Steps: []dto.ProvisionStatusStep{waiting}}
+	withProvisionLocale(t, i18n.LocaleJapanese, func(c *fiber.Ctx) {
+		localizeProvisionStatus(c, &status)
+	})
+	require.Equal(t, "プロビジョニングの開始を待っています", status.CurrentStep.Description)
+	require.Equal(t, *status.CurrentStep, status.Steps[0])
+}

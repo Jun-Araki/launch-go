@@ -256,13 +256,14 @@ func (j *RunDatabaseJob) buildRunConfig(ctx context.Context) (tasks.DatabaseRunC
 		InternalPort: spec.InternalPort,
 		ExternalPort: j.db.ExternalPort,
 		// VolumeName is keyed off the database ID — that's the only
-		// identifier that survives renames. DataPath comes from the
-		// engine catalogue. Together they tell the run script to
+		// identifier that survives renames. DataPath depends on the
+		// engine and its version (PostgreSQL 18 moved its data
+		// directory). Together they tell the run script to
 		// bind-mount a persistent named volume at the engine's data
 		// directory, so recreates (expose-toggle, advanced updates,
 		// image bumps) don't wipe customer data.
 		VolumeName: tasks.DatabaseVolumeName(j.db.ID),
-		DataPath:   spec.DataPath,
+		DataPath:   dockertypes.DatabaseDataPath(j.db.Engine, j.db.EngineVersion),
 		// Set by the "Rebuild Database" Danger Zone action — wipes
 		// the volume between stop and start. All other lifecycle
 		// flows pass false.
@@ -568,11 +569,7 @@ func nowKey() string {
 type jobsEngineSpec struct {
 	Image        string
 	InternalPort int
-	// DataPath mirrors services.engineSpec.DataPath — the in-container
-	// directory where the engine keeps its on-disk state. The run-task
-	// bind-mounts a named volume here so data persists across recreates.
-	DataPath string
-	EnvFn    func(c jobsCredentials) []string
+	EnvFn        func(c jobsCredentials) []string
 }
 
 type jobsCredentials struct {
@@ -590,7 +587,6 @@ var jobsEngineCatalogue = map[dockertypes.DatabaseEngine]jobsEngineSpec{
 	dockertypes.DatabaseEnginePostgres: {
 		Image:        "postgres",
 		InternalPort: 5432,
-		DataPath:     "/var/lib/postgresql/data",
 		EnvFn: func(c jobsCredentials) []string {
 			return []string{
 				"POSTGRES_USER=" + c.Username,
@@ -602,7 +598,6 @@ var jobsEngineCatalogue = map[dockertypes.DatabaseEngine]jobsEngineSpec{
 	dockertypes.DatabaseEngineMySQL: {
 		Image:        "mysql",
 		InternalPort: 3306,
-		DataPath:     "/var/lib/mysql",
 		EnvFn: func(c jobsCredentials) []string {
 			return []string{
 				"MYSQL_ROOT_PASSWORD=" + c.Password,
@@ -615,7 +610,6 @@ var jobsEngineCatalogue = map[dockertypes.DatabaseEngine]jobsEngineSpec{
 	dockertypes.DatabaseEngineMariaDB: {
 		Image:        "mariadb",
 		InternalPort: 3306,
-		DataPath:     "/var/lib/mysql",
 		EnvFn: func(c jobsCredentials) []string {
 			return []string{
 				"MARIADB_ROOT_PASSWORD=" + c.Password,
@@ -628,13 +622,11 @@ var jobsEngineCatalogue = map[dockertypes.DatabaseEngine]jobsEngineSpec{
 	dockertypes.DatabaseEngineRedis: {
 		Image:        "redis",
 		InternalPort: 6379,
-		DataPath:     "/data",
 		EnvFn:        func(_ jobsCredentials) []string { return nil },
 	},
 	dockertypes.DatabaseEngineMongo: {
 		Image:        "mongo",
 		InternalPort: 27017,
-		DataPath:     "/data/db",
 		EnvFn: func(c jobsCredentials) []string {
 			return []string{
 				"MONGO_INITDB_ROOT_USERNAME=" + c.Username,

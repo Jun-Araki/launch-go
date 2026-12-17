@@ -83,6 +83,12 @@ type ServerResponse struct {
 	WorkloadsCount int `json:"workloads_count"`
 }
 
+const waitingForProvisioning = "Waiting for provisioning to start"
+
+func waitingForInitialProvision(server *models.Server) bool {
+	return server.InitialProvisionPending && server.Status == types.ServerStatusNew && server.ArchivedAt == nil
+}
+
 // ToServerResponse converts a Server model to a ServerResponse DTO
 func ToServerResponse(server *models.Server) ServerResponse {
 	// Handle Type field (now *string instead of enum)
@@ -154,6 +160,11 @@ func ToServerResponse(server *models.Server) ServerResponse {
 		WorkloadsCount: int(server.WorkloadsCount),
 	}
 
+	if waitingForInitialProvision(server) {
+		message := waitingForProvisioning
+		resp.ProgressStep = &message
+		resp.Progress = nil
+	}
 	resp.ProvisionedAt = pkgdto.FormatTime(server.ProvisionedAt)
 	resp.LastConnectivityCheck = pkgdto.FormatTime(server.LastConnectivityCheck)
 	resp.ArchivedAt = pkgdto.FormatTime(server.ArchivedAt)
@@ -588,23 +599,18 @@ func BuildProvisionStatus(server *models.Server, latestTask *models.Task) Provis
 	var steps []ProvisionStatusStep
 	var currentStep *ProvisionStatusStep
 
-	// First step: connecting to server. Only "current" while the server is
-	// actively starting AND hasn't failed.
-	connectingStatus := "pending"
+	connection := ProvisionStatusStep{Name: "connecting_server", Description: "Waiting for server to connect", Status: "pending"}
 	switch {
+	case waitingForInitialProvision(server):
+		connection = ProvisionStatusStep{Name: "waiting_for_provisioning", Description: waitingForProvisioning, Status: "current"}
 	case latestTask != nil:
-		connectingStatus = "completed"
+		connection.Status = "completed"
 	case !serverFailed && server.Status == types.ServerStatusStarting:
-		connectingStatus = "current"
+		connection.Status = "current"
 	}
-	connectingStep := ProvisionStatusStep{
-		Name:        "connecting_server",
-		Description: "Waiting for server to connect",
-		Status:      connectingStatus,
-	}
-	steps = append(steps, connectingStep)
-	if connectingStatus == "current" {
-		currentStep = &connectingStep
+	steps = append(steps, connection)
+	if connection.Status == "current" {
+		currentStep = &connection
 	}
 
 	// Provision steps — choose the right list for the server's type. Docker
@@ -622,7 +628,7 @@ func BuildProvisionStatus(server *models.Server, latestTask *models.Task) Provis
 		switch {
 		case completedSteps[ps.String()]:
 			status = "completed"
-		case !serverFailed && !foundCurrent && connectingStatus == "completed":
+		case !serverFailed && !foundCurrent && connection.Status == "completed":
 			status = "current"
 			foundCurrent = true
 		}
@@ -647,7 +653,7 @@ func BuildProvisionStatus(server *models.Server, latestTask *models.Task) Provis
 	for _, service := range server.Services {
 		status := "pending"
 		desc := "Installing " + service.Name
-		canBeCurrent := !serverFailed && !foundCurrent && connectingStatus == "completed"
+		canBeCurrent := !serverFailed && !foundCurrent && connection.Status == "completed"
 		switch {
 		case service.Status.IsActive():
 			status = "completed"

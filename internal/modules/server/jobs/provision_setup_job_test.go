@@ -13,6 +13,7 @@ import (
 	"github.com/kkz6/launch-go/internal/modules/server/models"
 	"github.com/kkz6/launch-go/internal/modules/server/repositories"
 	servertemplates "github.com/kkz6/launch-go/internal/modules/server/tasks/templates"
+	"github.com/kkz6/launch-go/internal/modules/server/types"
 	"github.com/kkz6/launch-go/internal/pkg/dbtype"
 	"github.com/kkz6/launch-go/internal/pkg/queue"
 	"github.com/kkz6/launch-go/internal/pkg/signedurl"
@@ -33,7 +34,8 @@ func TestProvisionJobRunsOnlyUnfinishedSetupScripts(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			db := testutil.SQLite(t, &models.Server{}, &models.InstalledService{}, &models.Task{})
 			logger := zerolog.Nop()
-			server := models.Server{Name: "fixture", Type: &kind}
+			server := models.Server{Name: "fixture", Type: &kind, Status: types.ServerStatusStarting}
+			server.TeamID = "team"
 			server.ProvisioningScripts = dbtype.JSONSlice[models.ProvisioningScript]{{StepID: "first", Name: "Completed setup", Content: "echo first"}, {StepID: "second", Name: "Remaining setup", Content: "echo second"}}
 			server.CompletedProvisionSteps = dbtype.JSONStringSlice{"first"}
 			require.NoError(t, db.Create(&server).Error)
@@ -41,7 +43,7 @@ func TestProvisionJobRunsOnlyUnfinishedSetupScripts(t *testing.T) {
 			t.Cleanup(func() { _ = client.Close() })
 			job := ProvisionServerJob{
 				Deps:    NewJobDepsWithParams(db, repositories.NewRegistry(db), &logger, nil, &taskrunner.Dispatcher{}, nil, client),
-				Payload: ProvisionServerPayload{ServerID: server.ID},
+				Payload: ProvisionServerPayload{ServerID: server.ID, TeamID: server.TeamID},
 			}
 			ctx := context.Background()
 			// The fixture has no SSH endpoint. Inspect the persisted script at the dispatch boundary.

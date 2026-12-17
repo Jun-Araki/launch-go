@@ -6,6 +6,7 @@ import (
 
 	"github.com/hibiken/asynq"
 
+	"github.com/kkz6/launch-go/internal/modules/server/contracts"
 	"github.com/kkz6/launch-go/internal/modules/server/dto"
 	"github.com/kkz6/launch-go/internal/modules/server/jobs"
 	"github.com/kkz6/launch-go/internal/modules/server/models"
@@ -124,10 +125,7 @@ func (s *Service) dispatchFirewallRuleUninstallJob(server *models.Server, rule *
 	})
 }
 
-// CreateDefaultFirewallRules creates the default firewall rules for a
-// new server (SSH, HTTP, HTTPS). These rules are created in the database
-// but not installed until the server is provisioned.
-func (s *Service) CreateDefaultFirewallRules(ctx context.Context, serverID string, sshPort int) error {
+func createDefaultFirewallRules(ctx context.Context, repo contracts.FirewallRuleRepository, serverID string, sshPort int) error {
 	defaultRules := []models.FirewallRule{
 		{Name: "ssh", Port: strconv.Itoa(sshPort), FromIPv4: strPtr("0.0.0.0"), Mask: strPtr("0"), Action: types.RuleActionAllow},
 		{Name: "http", Port: "80", FromIPv4: strPtr("0.0.0.0"), Mask: strPtr("0"), Action: types.RuleActionAllow},
@@ -136,7 +134,7 @@ func (s *Service) CreateDefaultFirewallRules(ctx context.Context, serverID strin
 
 	for i := range defaultRules {
 		defaultRules[i].ServerID = serverID
-		if err := s.repos.FirewallRule().Create(ctx, &defaultRules[i]); err != nil {
+		if err := repo.Create(ctx, &defaultRules[i]); err != nil {
 			return err
 		}
 	}

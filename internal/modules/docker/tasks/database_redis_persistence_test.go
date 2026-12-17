@@ -92,6 +92,25 @@ func TestRunDatabaseScript_RedisChecksRepliesNotExitCodes(t *testing.T) {
 	mustNotContain(t, off, "SAVE >/dev/null")
 }
 
+func TestRunBackupScript_RedisChecksTheSaveReply(t *testing.T) {
+	// The same redis-cli behaviour applies to a backup: a refused SAVE
+	// must fail the dump, not hand over the previous dump.rdb.
+	script := RunBackupScript(BackupRunConfig{
+		RunID:         "run-1",
+		ContainerName: "launch-db-production-queue",
+		Engine:        "redis",
+		Password:      "s3cret pw",
+		Database:      "queue",
+		Bucket:        "backups",
+	})
+	// The password is quoted on its own, outside the inner script.
+	mustContain(t, script, `docker exec -e REDISCLI_AUTH='s3cret pw' launch-db-production-queue sh -c '`)
+	mustContain(t, script, `[ "$reply" = "OK" ] && break;`)
+	mustContain(t, script, `if [ "$i" -ge 60 ]; then echo "Redis did not save a snapshot: $reply" >&2; exit 1; fi;`)
+	mustNotContain(t, script, "SAVE >/dev/null")
+	assertInOrder(t, script, []string{`[ "$reply" = "OK" ] && break;`, "cat /data/dump.rdb"})
+}
+
 func TestRunDatabaseScript_RedisRefusesAnUnreadableMode(t *testing.T) {
 	// A Redis that does not answer is recreated only when its start
 	// arguments already match the wanted mode. This runs in both

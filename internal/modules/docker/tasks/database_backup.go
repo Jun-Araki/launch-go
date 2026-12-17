@@ -122,6 +122,11 @@ echo "==> Backup finished successfully"
 	return b.String()
 }
 
+// redisBackupSaveTries is how many times, one second apart, a Redis
+// backup asks for a snapshot before it gives up. A variable so the test
+// against a real Redis does not have to wait a minute.
+var redisBackupSaveTries = 60
+
 // backupDumpCommand returns the engine-specific dump command plus the
 // file extension we tag the resulting archive with. Each command is
 // run via `docker exec` so passwords never traverse the host's PATH.
@@ -187,12 +192,24 @@ func backupDumpCommand(cfg BackupRunConfig) (string, string) {
 		// therefore meaningless here; we always dump /data/dump.rdb
 		// for the whole instance. UI help text flags this caveat.
 		//
-		// Authentication via --pass is required when the database
-		// was created with requirepass (our default).
+		// The password travels in REDISCLI_AUTH, which the database
+		// needs because it was created with requirepass (our default).
+		//
+		// redis-cli exits 0 when Redis answers with an error, so the
+		// reply is what gets checked: without that a refused SAVE would
+		// upload the previous dump.rdb as if it were a fresh backup.
+		// SAVE is refused while a background save runs, so it is tried
+		// again for a while before the backup fails.
 		return fmt.Sprintf(
-			`docker exec %s sh -c 'redis-cli --pass %s SAVE >/dev/null && cat /data/dump.rdb'`,
-			shellEscapeArg(cfg.ContainerName),
+			`docker exec -e REDISCLI_AUTH=%s %s sh -c 'i=0; while :; do `+
+				`reply=$(redis-cli SAVE 2>&1 | tr -d "\r" | sed "/^$/d" | tail -n 1); `+
+				`[ "$reply" = "OK" ] && break; `+
+				`i=$((i+1)); `+
+				`if [ "$i" -ge %d ]; then echo "Redis did not save a snapshot: $reply" >&2; exit 1; fi; `+
+				`sleep 1; done; cat /data/dump.rdb'`,
 			shellEscapeArg(cfg.Password),
+			shellEscapeArg(cfg.ContainerName),
+			redisBackupSaveTries,
 		), "rdb"
 
 	default:

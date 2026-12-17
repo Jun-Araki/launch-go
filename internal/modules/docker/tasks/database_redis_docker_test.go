@@ -295,6 +295,68 @@ func TestRedisDockerReportsARedisThatDoesNotComeBack(t *testing.T) {
 	}
 }
 
+// backupDump runs the Redis backup dump command and returns what it
+// wrote to stdout and stderr, and whether it exited 0.
+func (db *redisDockerDB) backupDump() (stdout, stderr string, ok bool) {
+	db.t.Helper()
+	dump, _ := backupDumpCommand(BackupRunConfig{
+		ContainerName: db.name,
+		Engine:        "redis",
+		Password:      redisDockerPassword,
+	})
+	cmd := exec.Command("bash", "-c", dump)
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	return out.String(), errOut.String(), err == nil
+}
+
+func TestRedisDockerBackupDumpsAFreshSnapshot(t *testing.T) {
+	db := newRedisDockerDB(t)
+	db.mustRun(&RedisRunOptions{Password: redisDockerPassword, AppendOnly: true})
+	db.waitReady()
+	db.fill(3)
+
+	stdout, stderr, ok := db.backupDump()
+
+	if !ok {
+		t.Fatalf("dump failed: %s", stderr)
+	}
+	if !strings.HasPrefix(stdout, "REDIS") {
+		t.Fatalf("dump is not an RDB file: %q", stdout[:min(len(stdout), 20)])
+	}
+	if !strings.Contains(stdout, "value1") {
+		t.Fatal("dump does not hold the data that was just written")
+	}
+}
+
+func TestRedisDockerBackupFailsWhenTheSnapshotIsRefused(t *testing.T) {
+	// A refused SAVE used to exit 0, and the backup then uploaded the
+	// previous dump.rdb as if it were new.
+	db := newRedisDockerDB(t)
+	db.mustRun(nil)
+	db.waitReady()
+	db.fill(20)
+	db.redis("CONFIG", "SET", "rdb-key-save-delay", "2000000")
+	db.redis("BGSAVE")
+	tries := redisBackupSaveTries
+	redisBackupSaveTries = 2
+	t.Cleanup(func() { redisBackupSaveTries = tries })
+
+	stdout, stderr, ok := db.backupDump()
+
+	if ok {
+		t.Fatal("dump succeeded although Redis refused the snapshot")
+	}
+	if stdout != "" {
+		t.Fatalf("dump wrote %d bytes although no snapshot was taken", len(stdout))
+	}
+	if !strings.Contains(stderr, "Background save already in progress") {
+		t.Fatalf("stderr does not carry Redis's reply: %s", stderr)
+	}
+}
+
 func TestRedisDockerRefusesAOFOnAStoppedSnapshotOnlyVolume(t *testing.T) {
 	db := newRedisDockerDB(t)
 	db.mustRun(nil)

@@ -494,8 +494,14 @@ type BackupRunResponse struct {
 	TaskID *string `json:"task_id,omitempty"`
 	// Encrypted is true when the uploaded object was encrypted with the
 	// backup's age key. Such a run cannot be restored from the UI.
-	Encrypted bool       `json:"encrypted"`
-	CreatedAt *time.Time `json:"created_at,omitempty"`
+	Encrypted bool `json:"encrypted"`
+	// EncryptionPublicKey is the age recipient this run was encrypted to,
+	// which may no longer be the backup's current key. Absent for an
+	// unencrypted run, and for encrypted runs recorded before the key was
+	// stored per run: Encrypted, not this field, says whether a run is
+	// encrypted.
+	EncryptionPublicKey *string    `json:"encryption_public_key,omitempty"`
+	CreatedAt           *time.Time `json:"created_at,omitempty"`
 }
 
 // ToBackupResponse renders a backup config. Credentials live on the
@@ -521,17 +527,18 @@ func ToBackupResponse(b *models.DatabaseBackup) *BackupResponse {
 // ToBackupRunResponse renders a single backup run.
 func ToBackupRunResponse(r *models.DatabaseBackupRun) *BackupRunResponse {
 	return &BackupRunResponse{
-		ID:         r.ID,
-		BackupID:   r.BackupID,
-		Status:     r.Status,
-		StartedAt:  r.StartedAt,
-		FinishedAt: r.FinishedAt,
-		ObjectKey:  r.ObjectKey,
-		SizeBytes:  r.SizeBytes,
-		Error:      r.Error,
-		TaskID:     r.TaskID,
-		Encrypted:  r.ObjectKey != nil && dockertypes.IsEncryptedBackupObject(*r.ObjectKey),
-		CreatedAt:  r.CreatedAt,
+		ID:                  r.ID,
+		BackupID:            r.BackupID,
+		Status:              r.Status,
+		StartedAt:           r.StartedAt,
+		FinishedAt:          r.FinishedAt,
+		ObjectKey:           r.ObjectKey,
+		SizeBytes:           r.SizeBytes,
+		Error:               r.Error,
+		TaskID:              r.TaskID,
+		Encrypted:           r.ObjectKey != nil && dockertypes.IsEncryptedBackupObject(*r.ObjectKey),
+		EncryptionPublicKey: r.EncryptionPublicKey,
+		CreatedAt:           r.CreatedAt,
 	}
 }
 

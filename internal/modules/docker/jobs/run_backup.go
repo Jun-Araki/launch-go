@@ -271,6 +271,12 @@ func (j *RunBackupJob) Handle(ctx context.Context) error {
 	if sizeBytes > 0 {
 		updates["size_bytes"] = sizeBytes
 	}
+	// Record the key the script was given, not the one on the backup row
+	// now: the configuration can change while the run is in flight, and
+	// the run must name the key that actually encrypted its object.
+	if cfg.EncryptionPublicKey != "" {
+		updates["encryption_public_key"] = cfg.EncryptionPublicKey
+	}
 	if j.taskID != "" {
 		updates["task_id"] = j.taskID
 	}
@@ -297,6 +303,10 @@ func (j *RunBackupJob) Handle(ctx context.Context) error {
 	}
 	if sizeBytes > 0 {
 		run.SizeBytes = &sizeBytes
+	}
+	if cfg.EncryptionPublicKey != "" {
+		usedKey := cfg.EncryptionPublicKey
+		run.EncryptionPublicKey = &usedKey
 	}
 	if j.taskID != "" {
 		run.TaskID = &j.taskID

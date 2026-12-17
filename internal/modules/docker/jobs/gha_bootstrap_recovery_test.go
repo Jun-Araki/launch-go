@@ -329,6 +329,22 @@ func TestGHABootstrapRecoveryFailsBeforeWritesWithoutAuthorityOrSecrets(t *testi
 	}
 }
 
+// A stored build context that is no longer valid stops the job before it mints
+// a token or writes anything to the repository.
+func TestGHABootstrapInvalidStoredBuildContextFailsBeforeWrites(t *testing.T) {
+	for _, stored := range []any{"../outside", "--push", 42} {
+		f := newRecoveryFixture(t, "application")
+		buildConfig := dbtype.JSONMap{"build_context": stored}
+		require.NoError(t, f.db.Table(f.table()).Where("id = ?", f.id).Update("build_config", buildConfig).Error)
+		require.ErrorIs(t, f.job.Handle(context.Background()), types.ErrInvalidBuildContext)
+		_, hash := f.saved(t)
+		require.Equal(t, "old-token-hash", hash)
+		f.remote.mu.Lock()
+		require.Zero(t, f.remote.requests)
+		f.remote.mu.Unlock()
+	}
+}
+
 func TestGHABootstrapRecoveryCannotCompleteAfterRevocation(t *testing.T) {
 	for _, kind := range []string{"application", "compose"} {
 		t.Run(kind, func(t *testing.T) {

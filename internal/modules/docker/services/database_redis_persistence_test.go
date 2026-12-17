@@ -143,6 +143,28 @@ func TestSetRedisAppendOnlyRequiresRunningDatabase(t *testing.T) {
 	require.False(t, set)
 }
 
+func TestSetRedisAppendOnlyPutsTheSettingBackWhenTheTaskCannotBeQueued(t *testing.T) {
+	// Without a queued task nothing applies the setting, so it must not
+	// stay stored: the restore guard and the toggle both read it.
+	deps, db := newRedisPersistenceDeps(t)
+	createAOFTestDatabase(t, db, "queue", dockertypes.DatabaseEngineRedis,
+		dockertypes.ApplicationStatusRunning, dbtype.JSONMap{
+			"restart_policy":                       "always",
+			dockertypes.BuildConfigRedisAppendOnly: true,
+		})
+	require.NoError(t, deps.Queue.Close())
+
+	_, err := NewDatabaseService(deps).SetRedisAppendOnly(
+		context.Background(), "queue", aofProjectID, aofServerID, aofTeamID, "user",
+		&dto.SetRedisAppendOnlyRequest{Enabled: false},
+	)
+	require.Error(t, err)
+
+	stored := storedBuildConfig(t, db, "queue")
+	require.True(t, dockertypes.RedisAppendOnlyEnabled(stored))
+	require.Equal(t, "always", stored["restart_policy"])
+}
+
 func TestRedisRestoreBlockedByAOF(t *testing.T) {
 	aofOn := dbtype.JSONMap{dockertypes.BuildConfigRedisAppendOnly: true}
 	aofOff := dbtype.JSONMap{dockertypes.BuildConfigRedisAppendOnly: false}

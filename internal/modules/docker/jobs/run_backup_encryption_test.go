@@ -68,6 +68,39 @@ func TestRunBackupJobLeavesRunKeyNullWithoutEncryption(t *testing.T) {
 	require.Nil(t, runEncryptionKey(t, fixture, fixture.runID))
 }
 
+func TestRunBackupJobRecordsNoKeyWhenTheRunFails(t *testing.T) {
+	fixture := newBackupExecutionFixture(t, true)
+	setBackupEncryptionKey(t, fixture, testBackupRecipient)
+	fixture.dispatcher.SetDefaultFailure(1, "encryption failed or did not finish within 900 seconds")
+
+	require.NoError(t, fixture.job.Handle(context.Background()))
+
+	var run dockermodels.DatabaseBackupRun
+	require.NoError(t, fixture.db.First(&run, "id = ?", fixture.runID).Error)
+	require.Equal(t, "failed", run.Status)
+	require.Nil(t, run.EncryptionPublicKey, "a failed run uploaded nothing, so it names no key")
+}
+
+func TestRunBackupJobRecordsNoKeyWithoutAnEncryptedObject(t *testing.T) {
+	// The key is a claim about the uploaded object. When the script's
+	// markers are missing, or name an object that is not encrypted, the run
+	// must not say which key opens it.
+	for name, output := range map[string]string{
+		"no object key marker": "::LAUNCH::size_bytes::2048",
+		"plain object key":     "::LAUNCH::object_key::customers/run.sql.gz\n::LAUNCH::size_bytes::2048",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newBackupExecutionFixture(t, true)
+			setBackupEncryptionKey(t, fixture, testBackupRecipient)
+			fixture.dispatcher.DefaultResult.Output = output
+
+			require.NoError(t, fixture.job.Handle(context.Background()))
+
+			require.Nil(t, runEncryptionKey(t, fixture, fixture.runID))
+		})
+	}
+}
+
 func TestRunBackupJobKeepsEachRunsKeyWhenTheConfiguredKeyChanges(t *testing.T) {
 	// The configuration holds only the current key. A run made under the
 	// old key must keep naming the old key, or its object cannot be matched
@@ -77,6 +110,7 @@ func TestRunBackupJobKeepsEachRunsKeyWhenTheConfiguredKeyChanges(t *testing.T) {
 		secondRunID      = "backuprun000000000000000002"
 	)
 	fixture := newBackupExecutionFixture(t, true)
+	fixture.dispatcher.DefaultResult.Output = "::LAUNCH::object_key::customers/run.sql.gz.age\n::LAUNCH::size_bytes::2048"
 	setBackupEncryptionKey(t, fixture, testBackupRecipient)
 	require.NoError(t, fixture.job.Handle(context.Background()))
 

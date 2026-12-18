@@ -58,15 +58,15 @@ type strandedWorkload struct {
 
 // strandedTarget describes one of the two workload kinds the sweep covers.
 type strandedTarget struct {
-	model      any
+	model      func() any
 	targetType string
 	idKey      string
 	event      string
 }
 
 var strandedTargets = []strandedTarget{
-	{model: &models.Application{}, targetType: "application", idKey: "application_id", event: "docker.application.failed"},
-	{model: &models.Compose{}, targetType: "compose", idKey: "compose_id", event: "docker.compose.failed"},
+	{model: func() any { return &models.Application{} }, targetType: "application", idKey: "application_id", event: "docker.application.failed"},
+	{model: func() any { return &models.Compose{} }, targetType: "compose", idKey: "compose_id", event: "docker.compose.failed"},
 }
 
 func (j *ReapStrandedDeploysJob) Handle(ctx context.Context) error {
@@ -82,7 +82,7 @@ func (j *ReapStrandedDeploysJob) Handle(ctx context.Context) error {
 
 func (j *ReapStrandedDeploysJob) reap(ctx context.Context, target strandedTarget, cutoff, now time.Time) error {
 	var stranded []strandedWorkload
-	if err := j.Deps.DB.WithContext(ctx).Model(target.model).
+	if err := j.Deps.DB.WithContext(ctx).Model(target.model()).
 		Where("status = ? AND updated_at < ?", dockertypes.ApplicationStatusBuilding, cutoff).
 		Limit(strandedDeployBatch).
 		Find(&stranded).Error; err != nil {
@@ -90,16 +90,34 @@ func (j *ReapStrandedDeploysJob) reap(ctx context.Context, target strandedTarget
 	}
 
 	for _, workload := range stranded {
-		// Conditional on the same test, so a deploy that started between the
-		// read above and this write keeps its "building".
-		res := j.Deps.DB.WithContext(ctx).Model(target.model).
-			Where("id = ? AND status = ? AND updated_at < ?", workload.ID, dockertypes.ApplicationStatusBuilding, cutoff).
-			Updates(map[string]any{"status": dockertypes.ApplicationStatusFailed, "updated_at": now})
-		if res.Error != nil {
-			j.Deps.Logger.Error().Err(res.Error).Str(target.idKey, workload.ID).Msg("failed to end stranded deploy")
+		// The workload and its deployments change together. Were the workload
+		// to leave "building" alone, a later sweep would no longer find it and
+		// its deployments would stay on "deploying" for good; rolled back, the
+		// next sweep finds the workload again and retries both.
+		ended := false
+		deploymentID := ""
+		err := j.Deps.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Conditional on the same test, so a deploy that started between
+			// the read above and this write keeps its "building".
+			res := tx.Model(target.model()).
+				Where("id = ? AND status = ? AND updated_at < ?", workload.ID, dockertypes.ApplicationStatusBuilding, cutoff).
+				Updates(map[string]any{"status": dockertypes.ApplicationStatusFailed, "updated_at": now})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return nil
+			}
+			ended = true
+			var err error
+			deploymentID, err = failInFlightDeployments(tx, target, workload, now)
+			return err
+		})
+		if err != nil {
+			j.Deps.Logger.Error().Err(err).Str(target.idKey, workload.ID).Msg("failed to end stranded deploy")
 			continue
 		}
-		if res.RowsAffected == 0 {
+		if !ended {
 			continue
 		}
 
@@ -110,7 +128,7 @@ func (j *ReapStrandedDeploysJob) reap(ctx context.Context, target strandedTarget
 			"status":     "failed",
 			"error":      strandedDeployMessage,
 		}
-		if deploymentID := j.failInFlightDeployments(ctx, target, workload, now); deploymentID != "" {
+		if deploymentID != "" {
 			payload["deployment_id"] = deploymentID
 		}
 		j.Deps.Logger.Warn().Str(target.idKey, workload.ID).Msg("ended a deploy stranded on building")
@@ -123,33 +141,33 @@ func (j *ReapStrandedDeploysJob) reap(ctx context.Context, target strandedTarget
 // worked on and returns the newest one's ID for the failure event. "pending"
 // rows are left alone: those are placeholders waiting on GitHub Actions or the
 // queue, and a newer deploy supersedes them.
-func (j *ReapStrandedDeploysJob) failInFlightDeployments(
-	ctx context.Context, target strandedTarget, workload strandedWorkload, now time.Time,
-) string {
+func failInFlightDeployments(
+	tx *gorm.DB, target strandedTarget, workload strandedWorkload, now time.Time,
+) (string, error) {
 	inFlight := []string{
 		string(dockertypes.DeploymentStatusBuilding),
 		string(dockertypes.DeploymentStatusDeploying),
 	}
 	scope := func() *gorm.DB {
-		return j.Deps.DB.WithContext(ctx).Model(&models.Deployment{}).
+		return tx.Model(&models.Deployment{}).
 			Where("target_type = ? AND target_id = ? AND status IN ?", target.targetType, workload.ID, inFlight)
 	}
 
 	var newest []string
 	if err := scope().Order("created_at DESC").Limit(1).Pluck("id", &newest).Error; err != nil {
-		j.Deps.Logger.Error().Err(err).Str(target.idKey, workload.ID).Msg("failed to look up stranded deployment")
+		return "", err
 	}
 	if err := scope().Updates(map[string]any{
 		"status":      dockertypes.DeploymentStatusFailed,
 		"finished_at": now,
 		"error":       strandedDeployMessage,
 	}).Error; err != nil {
-		j.Deps.Logger.Error().Err(err).Str(target.idKey, workload.ID).Msg("failed to end stranded deployment")
+		return "", err
 	}
 	if len(newest) == 0 {
-		return ""
+		return "", nil
 	}
-	return newest[0]
+	return newest[0], nil
 }
 
 // Failed is asynq's framework-level callback. Nothing to undo: the next run

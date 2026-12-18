@@ -136,6 +136,32 @@ func TestReapStrandedDeploysEndsOnlyDeploysNoJobCanBeRunning(t *testing.T) {
 	require.False(t, DeployInFlight(app.Status, app.UpdatedAt, time.Now().UTC()))
 }
 
+// The workload and its deployments must change together. If the deployments
+// cannot be ended, the workload has to stay on "building": that is what makes
+// the next sweep find it and try again.
+func TestReapStrandedDeploysLeavesTheWorkloadForTheNextSweepWhenItCannotFinish(t *testing.T) {
+	fixture := newDeployDeadlineFixture(t, "application", "app-stranded")
+	db := fixture.db
+	createReaperApplication(t, db, "app-stranded", dockertypes.ApplicationStatusBuilding, ageAgo(2*time.Hour))
+	require.NoError(t, db.Migrator().RenameTable("docker_deployments", "docker_deployments_away"))
+
+	job := &ReapStrandedDeploysJob{Deps: fixture.deps}
+	require.NoError(t, job.Handle(context.Background()))
+
+	var app dockermodels.Application
+	require.NoError(t, db.First(&app, "id = ?", "app-stranded").Error)
+	require.Equal(t, dockertypes.ApplicationStatusBuilding, app.Status)
+	require.Zero(t, fixture.eventCount("docker.application.failed"))
+
+	require.NoError(t, db.Migrator().RenameTable("docker_deployments_away", "docker_deployments"))
+	require.NoError(t, job.Handle(context.Background()))
+
+	require.NoError(t, db.First(&app, "id = ?", "app-stranded").Error)
+	require.Equal(t, dockertypes.ApplicationStatusFailed, app.Status)
+	require.Equal(t, dockertypes.DeploymentStatusFailed, deploymentStatus(t, db, fixture.deployment.ID).Status)
+	require.Equal(t, 1, fixture.eventCount("docker.application.failed"))
+}
+
 // updated_at is a timestamp without a time zone. A worker running outside UTC
 // must still stamp "building" so that the API and the sweep, which compare in
 // UTC, see a deploy that has only just started.

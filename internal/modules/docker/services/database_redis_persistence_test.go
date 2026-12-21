@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -163,6 +164,98 @@ func TestSetRedisAppendOnlyPutsTheSettingBackWhenTheTaskCannotBeQueued(t *testin
 	stored := storedBuildConfig(t, db, "queue")
 	require.True(t, dockertypes.RedisAppendOnlyEnabled(stored))
 	require.Equal(t, "always", stored["restart_policy"])
+}
+
+func TestSetRedisAppendOnlyStaysInsideTheProject(t *testing.T) {
+	deps, db := newRedisPersistenceDeps(t)
+	other := models.Project{Name: "staging"}
+	other.ID = "project-other"
+	other.TeamID = aofTeamID
+	other.ServerID = aofServerID
+	require.NoError(t, db.Create(&other).Error)
+	createAOFTestDatabase(t, db, "queue", dockertypes.DatabaseEngineRedis,
+		dockertypes.ApplicationStatusRunning, nil)
+	service := NewDatabaseService(deps)
+
+	for _, c := range []struct{ name, databaseID, projectID string }{
+		{"unknown project", "queue", "project-missing"},
+		{"unknown database", "missing", aofProjectID},
+		{"database of another project", "queue", other.ID},
+	} {
+		_, err := service.SetRedisAppendOnly(
+			context.Background(), c.databaseID, c.projectID, aofServerID, aofTeamID, "user",
+			&dto.SetRedisAppendOnlyRequest{Enabled: true},
+		)
+		require.Error(t, err, c.name)
+	}
+	_, set := dockertypes.RedisAppendOnlySetting(storedBuildConfig(t, db, "queue"))
+	require.False(t, set)
+}
+
+func TestSetRedisAppendOnlyQueuesNothingWhenTheSettingCannotBeStored(t *testing.T) {
+	deps, db := newRedisPersistenceDeps(t)
+	createAOFTestDatabase(t, db, "queue", dockertypes.DatabaseEngineRedis,
+		dockertypes.ApplicationStatusRunning, nil)
+	require.NoError(t, db.Exec(`
+		CREATE TRIGGER fail_database_update BEFORE UPDATE ON docker_databases
+		BEGIN SELECT RAISE(ABORT, 'database unavailable'); END
+	`).Error)
+	// A closed queue fails any enqueue, so a task queued here would show.
+	require.NoError(t, deps.Queue.Close())
+
+	_, err := NewDatabaseService(deps).SetRedisAppendOnly(
+		context.Background(), "queue", aofProjectID, aofServerID, aofTeamID, "user",
+		&dto.SetRedisAppendOnlyRequest{Enabled: true},
+	)
+	require.ErrorContains(t, err, "database unavailable")
+}
+
+func TestSetRedisAppendOnlyReturnsTheQueueErrorWhenPuttingTheSettingBackFails(t *testing.T) {
+	// The first write adds the key; the write that would put the old map
+	// back has no key, and is refused.
+	deps, db := newRedisPersistenceDeps(t)
+	createAOFTestDatabase(t, db, "queue", dockertypes.DatabaseEngineRedis,
+		dockertypes.ApplicationStatusRunning, dbtype.JSONMap{"restart_policy": "always"})
+	require.NoError(t, db.Exec(`
+		CREATE TRIGGER fail_setting_revert BEFORE UPDATE ON docker_databases
+		WHEN NEW.build_config NOT LIKE '%redis_appendonly%'
+		BEGIN SELECT RAISE(ABORT, 'database unavailable'); END
+	`).Error)
+	require.NoError(t, deps.Queue.Close())
+
+	_, err := NewDatabaseService(deps).SetRedisAppendOnly(
+		context.Background(), "queue", aofProjectID, aofServerID, aofTeamID, "user",
+		&dto.SetRedisAppendOnlyRequest{Enabled: true},
+	)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "database unavailable",
+		"the caller must see why the task was not queued")
+}
+
+func TestSetRedisAppendOnlyAnswersWithTheLoadedRowWhenTheReloadFails(t *testing.T) {
+	deps, db := newRedisPersistenceDeps(t)
+	createAOFTestDatabase(t, db, "queue", dockertypes.DatabaseEngineRedis,
+		dockertypes.ApplicationStatusRunning, nil)
+	// Every read after the setting is stored fails: that is the reload.
+	stored := false
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register(
+		"mark_setting_stored", func(*gorm.DB) { stored = true },
+	))
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(
+		"fail_reload", func(tx *gorm.DB) {
+			if stored {
+				_ = tx.AddError(errors.New("database unavailable"))
+			}
+		},
+	))
+
+	resp, err := NewDatabaseService(deps).SetRedisAppendOnly(
+		context.Background(), "queue", aofProjectID, aofServerID, aofTeamID, "user",
+		&dto.SetRedisAppendOnlyRequest{Enabled: true},
+	)
+	require.NoError(t, err, "the task is queued, so the request succeeded")
+	require.Equal(t, "queue", resp.ID)
+	require.True(t, stored)
 }
 
 func TestRedisRestoreBlockedByAOF(t *testing.T) {

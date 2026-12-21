@@ -189,6 +189,23 @@ func TestRunDatabaseJobPutsTheAOFSettingBackWhenTheRunLeftTheContainerAlone(t *t
 	require.Contains(t, event["error"], "the container was left as it is")
 }
 
+func TestRunDatabaseJobStillReportsTheFailureWhenTheRowCannotBePutBack(t *testing.T) {
+	fixture := newAOFJobFixture(t, dbtype.JSONMap{dockertypes.BuildConfigRedisAppendOnly: false})
+	fixture.dispatcher.SetDefaultFailure(1, outputBeforeStop)
+	// Only the write that puts the database back to running is refused.
+	require.NoError(t, fixture.db.Exec(`
+		CREATE TRIGGER fail_put_back BEFORE UPDATE ON docker_databases
+		WHEN NEW.status = 'running'
+		BEGIN SELECT RAISE(ABORT, 'database unavailable'); END
+	`).Error)
+
+	fixture.run(t, &RedisAppendOnlyState{Set: true, Enabled: true})
+
+	event := fixture.failedEvent(t)
+	require.Equal(t, "running", event["status"])
+	require.Contains(t, event["error"], "the container was left as it is")
+}
+
 func TestRunDatabaseJobRemovesAnAOFSettingThatWasNeverChosenBefore(t *testing.T) {
 	fixture := newAOFJobFixture(t, dbtype.JSONMap{dockertypes.BuildConfigRedisAppendOnly: true})
 	fixture.dispatcher.SetDefaultFailure(1, outputBeforeStop)

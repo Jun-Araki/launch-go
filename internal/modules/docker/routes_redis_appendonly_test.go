@@ -47,6 +47,7 @@ func TestRedisAppendOnlyRoute(t *testing.T) {
 		{"malformed body", "owner", "redis-a", `{`, fiber.StatusBadRequest},
 		{"not redis", "owner", "postgres-a", `{"enabled":true}`, fiber.StatusBadRequest},
 		{"another project", "owner", "redis-a", `{"enabled":true}`, fiber.StatusNotFound},
+		{"session without a user", roleWithoutUser, "redis-a", `{"enabled":true}`, fiber.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := path(tc.id)

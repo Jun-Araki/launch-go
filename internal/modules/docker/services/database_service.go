@@ -539,13 +539,6 @@ func (s *DatabaseService) SetRedisAppendOnly(
 	// changes the container puts it back, so build_config does not claim
 	// a persistence mode the container never got.
 	wasEnabled, wasSet := dockertypes.RedisAppendOnlySetting(db.BuildConfig)
-	task, err := jobs.NewSetRedisAppendOnlyTask(
-		db.ID, serverID, teamID,
-		jobs.RedisAppendOnlyState{Set: wasSet, Enabled: wasEnabled},
-	)
-	if err != nil {
-		return dto.DatabaseResponse{}, err
-	}
 
 	// Start from the existing map so the Advanced knobs are kept.
 	before := dbtype.JSONMap{}
@@ -561,7 +554,14 @@ func (s *DatabaseService) SetRedisAppendOnly(
 		return dto.DatabaseResponse{}, err
 	}
 
-	if err := s.EnqueueTask(task); err != nil {
+	task, err := jobs.NewSetRedisAppendOnlyTask(
+		db.ID, serverID, teamID,
+		jobs.RedisAppendOnlyState{Set: wasSet, Enabled: wasEnabled},
+	)
+	if err == nil {
+		err = s.EnqueueTask(task)
+	}
+	if err != nil {
 		// Nothing will apply the setting, so it must not stay stored.
 		if revertErr := s.Repos().Database().UpdateFields(ctx, db.ID, map[string]any{
 			"build_config": before,

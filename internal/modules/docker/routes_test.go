@@ -27,6 +27,9 @@ import (
 const routeServerID = "01HJXVHGRGTQRX4P0G3Y8R6CK7"
 const routeProjectPath = "/api/servers/" + routeServerID + "/docker/projects/project-a"
 
+// roleWithoutUser signs in as an owner whose session carries no user ID.
+const roleWithoutUser = "owner-without-user"
+
 func setupDockerRoutes(t *testing.T) (*fiber.App, *gorm.DB) {
 	t.Helper()
 	require.NoError(t, serializers.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef")))
@@ -61,8 +64,14 @@ func setupDockerRoutes(t *testing.T) (*fiber.App, *gorm.DB) {
 		if c.Get("Authorization") != "test-session" {
 			return fiberutil.Unauthorized("Authentication required")
 		}
-		c.Locals(fiberutil.KeyUserID, "user-a")
-		fiberutil.SetTeamContext(c, c.Get("X-Team-ID"), c.Get("X-Test-Role"))
+		role := c.Get("X-Test-Role")
+		// A session without a user reaches a handler that has to refuse it.
+		if role == roleWithoutUser {
+			role = "owner"
+		} else {
+			c.Locals(fiberutil.KeyUserID, "user-a")
+		}
+		fiberutil.SetTeamContext(c, c.Get("X-Team-ID"), role)
 		return c.Next()
 	}
 	log := zerolog.Nop()
